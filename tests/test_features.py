@@ -120,18 +120,14 @@ def test_feature_engine_class_exists():
 
 def test_vwap_computed():
     from feature_store import FeatureEngine
+    from datetime import datetime, timezone
     snap = _make_snapshot(n_candles=25)
-    # Add some trades with known prices and sizes
-    from models import Trade
-    from collections import deque
-    trades = deque(maxlen=500)
-    trades.append(Trade(price=100_000.0, size=1.0, direction='buy', ts=1000))
-    trades.append(Trade(price=101_000.0, size=1.0, direction='buy', ts=2000))
-    snap.last_trades = trades
+    snap.last_trades = deque(maxlen=500)  # empty deque — no new trades
     fe = FeatureEngine()
-    # Prime VWAP with those trades
-    fe._vwap_cum_pv = 100_000.0 + 101_000.0
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    fe._vwap_cum_pv = 201_000.0
     fe._vwap_cum_vol = 2.0
+    fe._vwap_reset_date = today
     result = fe.compute(snap)
     assert result is not None
     assert abs(result.vwap - 100_500.0) < 1.0

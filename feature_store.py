@@ -3,7 +3,7 @@ import math
 from collections import deque
 from datetime import datetime, timezone
 
-from models import FeatureSnapshot, MarketSnapshot
+from models import FeatureSnapshot, MarketSnapshot, Trade
 
 
 def _std(values: list[float]) -> float:
@@ -32,7 +32,7 @@ class FeatureEngine:
         self._vwap_reset_date: str = ""
         self._volume_profile: dict[int, float] = {}
         self._vol_profile_reset_date: str = ""
-        self._vwap_processed_count: int = 0
+        self._trades_processed_count: int = 0
 
     def _bollinger(self, candles: list, period: int = 20) -> tuple[float, float, float]:
         closes = [c.close for c in candles[-period:]]
@@ -54,7 +54,7 @@ class FeatureEngine:
             self._prev_atr = self._prev_atr * (13 / 14) + tr * (1 / 14)
         return self._prev_atr
 
-    def _update_vwap(self, trades: list) -> float:
+    def _update_vwap(self, trades: list[Trade]) -> float:
         today = datetime.now(timezone.utc).strftime("%Y%m%d")
         if today != self._vwap_reset_date:
             self._vwap_cum_pv = 0.0
@@ -65,7 +65,7 @@ class FeatureEngine:
             self._vwap_cum_vol += t.size
         return self._vwap_cum_pv / self._vwap_cum_vol if self._vwap_cum_vol > 0 else 0.0
 
-    def _update_volume_profile(self, trades: list) -> float:
+    def _update_volume_profile(self, trades: list[Trade]) -> float:
         today = datetime.now(timezone.utc).strftime("%Y%m%d")
         if today != self._vol_profile_reset_date:
             self._volume_profile.clear()
@@ -87,11 +87,11 @@ class FeatureEngine:
 
         # ── Incremental trade slice for VWAP / volume profile ───────────────
         n_trades = len(trades)
-        if self._vwap_processed_count > n_trades:
+        if self._trades_processed_count > n_trades:
             # Eviction: deque dropped old trades; restart from beginning
-            self._vwap_processed_count = 0
-        new_trades = trades[self._vwap_processed_count:]
-        self._vwap_processed_count = n_trades
+            self._trades_processed_count = 0
+        new_trades = trades[self._trades_processed_count:]
+        self._trades_processed_count = n_trades
 
         # ── OFI (top-5 levels) ──────────────────────────────────────────────
         bids5 = snapshot.bids[:5]
