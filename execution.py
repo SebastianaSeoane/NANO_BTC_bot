@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import contextlib
 import logging
 import time
 
@@ -29,6 +30,44 @@ class ExecutionEngine:
         self._active_orders: dict[str, Order] = {}
         self._stats: list[TradeStats] = []
 
+    # ------------------------------------------------------------------
+    # Fix 2: run() main loop
+    # ------------------------------------------------------------------
+
+    async def run(
+        self,
+        sized_signal_queue: asyncio.Queue,
+        user_changes_queue: asyncio.Queue,
+    ) -> None:
+        """Main loop: consume signals and fill events."""
+        async def consume_fills():
+            while True:
+                msg = await user_changes_queue.get()
+                await self._handle_user_change(msg)
+
+        fill_task = asyncio.create_task(consume_fills())
+        try:
+            while True:
+                sized_signal = await sized_signal_queue.get()
+                await self._enter(sized_signal)
+        finally:
+            fill_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await fill_task
+
+    async def _handle_user_change(self, msg: dict) -> None:
+        """Dispatch fill events from Deribit user_changes channel to on_fill()."""
+        order = msg.get("order", {})
+        if order.get("order_state") == "filled":
+            order_id = order.get("order_id")
+            fill_price = order.get("average_price") or order.get("price", 0.0)
+            if order_id:
+                await self.on_fill(order_id, fill_price)
+
+    # ------------------------------------------------------------------
+    # Order placement helpers
+    # ------------------------------------------------------------------
+
     async def _place_limit(self, direction: str, price: float, contracts: int,
                             reduce_only: bool, post_only: bool = False) -> str:
         method = "private/buy" if direction == "long" else "private/sell"
@@ -55,6 +94,32 @@ class ExecutionEngine:
         )
         return order_id
 
+    async def _place_stop_market(self, direction: str, stop_price: float,
+                                  contracts: int, reduce_only: bool) -> str:
+        """Place a stop-market order (Fix 5: replaces limit with offset)."""
+        method = "private/buy" if direction == "long" else "private/sell"
+        params = {
+            "instrument_name": self._config.SYMBOL,
+            "amount": contracts,
+            "type": "stop_market",
+            "trigger_price": stop_price,
+            "trigger": "last_price",
+            "reduce_only": reduce_only,
+        }
+        result = await self._gateway.send(method, params)
+        order_id = result["order"]["order_id"]
+        self._active_orders[order_id] = Order(
+            id=order_id,
+            direction=direction,
+            price=stop_price,
+            contracts=contracts,
+            order_type="stop_market",
+            reduce_only=reduce_only,
+            status="open",
+            placed_at=time.monotonic(),
+        )
+        return order_id
+
     async def _cancel(self, order_id: str) -> None:
         try:
             await self._gateway.send("private/cancel", {"order_id": order_id})
@@ -63,8 +128,15 @@ class ExecutionEngine:
         except Exception as exc:
             logger.warning("Cancel failed %s: %s", order_id, exc)
 
-    async def _enter(self, sized: SizedSignal, snapshot) -> None:
-        best = snapshot.best_bid if sized.signal.direction == "long" else snapshot.best_ask
+    # ------------------------------------------------------------------
+    # Entry
+    # ------------------------------------------------------------------
+
+    async def _enter(self, sized: SizedSignal, snapshot=None) -> None:
+        if snapshot is not None:
+            best = snapshot.best_bid if sized.signal.direction == "long" else snapshot.best_ask
+        else:
+            best = sized.entry_price
         entry_price = best
         t0 = time.monotonic()
         order_id = await self._place_limit(
@@ -94,7 +166,10 @@ class ExecutionEngine:
             # Urgency check — repost if book moved
             time_in_q = time.monotonic() - t0
             urgency = 1.0 + time_in_q / self._config.MAX_QUEUE_SECS
-            new_best = snapshot.best_bid if sized.signal.direction == "long" else snapshot.best_ask
+            if snapshot is not None:
+                new_best = snapshot.best_bid if sized.signal.direction == "long" else snapshot.best_ask
+            else:
+                new_best = entry_price  # no live book; don't repost on price movement
             if abs(new_best - entry_price) > 1e-6 or urgency > base_urgency:
                 await self._cancel(order_id)
                 entry_price = new_best
@@ -108,21 +183,15 @@ class ExecutionEngine:
         logger.info("Entry timed out — signal discarded")
         await self._metrics.put({"event": "entry_timeout", "ts": time.time()})
 
-    async def _state_entered(self, sized: SizedSignal, snapshot) -> None:
+    async def _state_entered(self, sized: SizedSignal, snapshot=None) -> None:
         pos = self.open_position
-        cfg = self._config
         half = max(1, pos.contracts // 2)
         direction = pos.direction
 
-        # Stop order (limit with 0.1% offset beyond stop for fill certainty)
-        if direction == "long":
-            stop_limit_price = pos.stop * (1 - 0.001)
-        else:
-            stop_limit_price = pos.stop * (1 + 0.001)
-
-        stop_id = await self._place_limit(
+        # Stop-market order at initial stop (Fix 5: stop_market, not limit with offset)
+        stop_id = await self._place_stop_market(
             "short" if direction == "long" else "long",
-            stop_limit_price, pos.contracts, reduce_only=True,
+            pos.stop, pos.contracts, reduce_only=True,
         )
         pos.stop_order_id = stop_id
 
@@ -139,6 +208,10 @@ class ExecutionEngine:
             "ts": time.time(), "stop": pos.stop, "tp1": pos.tp1,
         })
 
+    # ------------------------------------------------------------------
+    # Fill dispatch
+    # ------------------------------------------------------------------
+
     async def on_fill(self, order_id: str, fill_price: float) -> None:
         if order_id in self._active_orders:
             self._active_orders[order_id].status = "filled"
@@ -150,53 +223,83 @@ class ExecutionEngine:
 
         if order_id == pos.tp1_order_id and pos.fsm_state == ENTERED:
             await self._transition_tp1_hit(pos, fill_price)
-        elif order_id == pos.tp2_order_id and pos.fsm_state in (TRAILING, TP2_RESTING):
+        elif order_id == pos.tp2_order_id and pos.fsm_state == TP2_RESTING:
+            # Fix 1/4: TP2 resting limit fills only from TP2_RESTING state
             await self._close_position(pos, fill_price, TP2_RESTING)
         elif order_id == pos.stop_order_id:
             await self._close_position(pos, fill_price, pos.fsm_state)
 
+    # ------------------------------------------------------------------
+    # FSM transitions
+    # ------------------------------------------------------------------
+
     async def _transition_tp1_hit(self, pos: Position, fill_price: float) -> None:
+        """ENTERED → TP1_HIT: cancel initial stop, move to breakeven, update contracts."""
+        # Cancel existing initial stop
         if pos.stop_order_id:
             await self._cancel(pos.stop_order_id)
+
         direction = pos.direction
         fee_adj = pos.entry_price * _FEE_BUFFER_PCT
         be_price = (pos.entry_price + fee_adj if direction == "long"
                     else pos.entry_price - fee_adj)
+
+        # Fix 3: update contracts to remaining after TP1 partial close
         remaining = max(1, pos.contracts - (pos.contracts // 2))
-        if direction == "long":
-            stop_limit = be_price * (1 - 0.001)
-        else:
-            stop_limit = be_price * (1 + 0.001)
-        stop_id = await self._place_limit(
+        pos.contracts = remaining
+
+        # Fix 5: use stop-market at breakeven
+        stop_id = await self._place_stop_market(
             "short" if direction == "long" else "long",
-            stop_limit, remaining, reduce_only=True,
+            be_price, remaining, reduce_only=True,
         )
         pos.stop_order_id = stop_id
         pos.stop = be_price
 
-        tp2_id = await self._place_limit(
-            "short" if direction == "long" else "long",
-            pos.tp2, remaining, reduce_only=True,
-        )
-        pos.tp2_order_id = tp2_id
-        pos.fsm_state = TRAILING
-        await self._metrics.put({"event": "fsm_transition", "fsm_state": TRAILING, "ts": time.time()})
+        # Fix 1: set TP1_HIT — NOT TRAILING; no TP2 order placed here (Fix 4)
+        pos.fsm_state = TP1_HIT
+        await self._metrics.put({"event": "fsm_transition", "fsm_state": TP1_HIT, "ts": time.time()})
 
     async def update_trail(self, mark_price: float, atr: float) -> None:
         pos = self.open_position
-        if pos is None or pos.fsm_state != TRAILING:
+        if pos is None:
             return
-        regime_trail = pos.tp2  # re-derive trail_mult from position context (ATR × 2.0 typical)
-        # trail_distance stored implicitly; we use atr × 2.0 (Regime B default, safest fallback)
+
+        # Fix 1: TP1_HIT → TRAILING on first update_trail call after TP1
+        if pos.fsm_state == TP1_HIT:
+            pos.fsm_state = TRAILING
+            await self._metrics.put({"event": "fsm_transition", "fsm_state": TRAILING, "ts": time.time()})
+            return
+
+        if pos.fsm_state != TRAILING:
+            return
+
+        # Fix 4: TRAILING → TP2_RESTING when price strictly crosses tp2
+        # Cancel trailing stop first, then place resting limit (no race condition)
+        if ((pos.direction == "long" and mark_price > pos.tp2) or
+                (pos.direction == "short" and mark_price < pos.tp2)):
+            if pos.stop_order_id:
+                await self._cancel(pos.stop_order_id)
+                pos.stop_order_id = None
+            pos.fsm_state = TP2_RESTING
+            tp2_id = await self._place_limit(
+                "short" if pos.direction == "long" else "long",
+                pos.tp2, pos.contracts, reduce_only=True,
+            )
+            pos.tp2_order_id = tp2_id
+            await self._metrics.put({"event": "fsm_transition", "fsm_state": TP2_RESTING, "ts": time.time()})
+            return
+
+        # Ratchet trailing stop upward (long) or downward (short)
         trail_distance = atr * 2.0
         if pos.direction == "long":
             candidate = mark_price - trail_distance
             if candidate > pos.stop:
                 if pos.stop_order_id:
                     await self._cancel(pos.stop_order_id)
-                stop_limit = candidate * (1 - 0.001)
-                stop_id = await self._place_limit(
-                    "short", stop_limit, pos.contracts - (pos.contracts // 2), reduce_only=True,
+                # Fix 5: stop-market instead of limit with offset
+                stop_id = await self._place_stop_market(
+                    "short", candidate, pos.contracts, reduce_only=True,
                 )
                 pos.stop_order_id = stop_id
                 pos.stop = candidate
@@ -205,9 +308,8 @@ class ExecutionEngine:
             if candidate < pos.stop:
                 if pos.stop_order_id:
                     await self._cancel(pos.stop_order_id)
-                stop_limit = candidate * (1 + 0.001)
-                stop_id = await self._place_limit(
-                    "long", stop_limit, pos.contracts - (pos.contracts // 2), reduce_only=True,
+                stop_id = await self._place_stop_market(
+                    "long", candidate, pos.contracts, reduce_only=True,
                 )
                 pos.stop_order_id = stop_id
                 pos.stop = candidate
@@ -221,6 +323,7 @@ class ExecutionEngine:
         pnl_per_contract = (exit_price - pos.entry_price
                             if pos.direction == "long"
                             else pos.entry_price - exit_price)
+        # Fix 3: pos.contracts already reflects remaining after TP1 partial close
         pnl = pnl_per_contract * pos.contracts
         expected_price = pos.tp2 if exit_state == TP2_RESTING else pos.stop
         slippage_bps = abs(exit_price - expected_price) / expected_price * 10_000
