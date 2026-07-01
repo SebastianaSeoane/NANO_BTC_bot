@@ -16,7 +16,7 @@ _FEE_BUFFER_PCT = 0.0002
 
 
 class TradeManager:
-    def __init__(self, config, execution_engine, metrics_queue: asyncio.Queue) -> None:
+    def __init__(self, config: object, execution_engine: object, metrics_queue: asyncio.Queue[dict]) -> None:
         self._config = config
         self._exec = execution_engine
         self._metrics = metrics_queue
@@ -24,7 +24,7 @@ class TradeManager:
 
         self.open_position: Position | None = None
 
-    def set_performance_tracker(self, pt) -> None:
+    def set_performance_tracker(self, pt: object) -> None:
         self._performance_tracker = pt
 
     async def on_entry(self, sized: SizedSignal, pos: Position) -> None:
@@ -145,9 +145,7 @@ class TradeManager:
                                exit_state: int) -> None:
         for oid in [pos.stop_order_id, pos.tp1_order_id, pos.tp2_order_id]:
             if oid:
-                order = self._exec.paper_orders.get(oid)
-                if order and order.status == "open":
-                    await self._exec.cancel(oid)
+                await self._exec.cancel(oid)
 
         duration = time.monotonic() - pos.opened_at
         pnl_per = (exit_price - pos.entry_price if pos.direction == "long"

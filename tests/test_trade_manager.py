@@ -114,3 +114,54 @@ def test_trailing_to_tp2_resting_when_price_crosses_tp2():
     asyncio.run(tm.update_trail(100700.0, 200.0))
     assert pos.fsm_state == 3   # TP2_RESTING
     assert pos.tp2_order_id is not None
+
+
+def test_stop_fill_closes_position():
+    from trade_manager import TradeManager, ENTERED
+    from models import Position
+    exec_eng = _make_exec()
+    metrics_q = asyncio.get_event_loop().new_event_loop() if False else asyncio.Queue()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    pos = Position(direction="long", contracts=2, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    pos.tp1_order_id = "tp1-id"
+    pos.tp2_order_id = None
+    tm.open_position = pos
+    exec_eng.open_position = pos
+    asyncio.run(tm.on_fill("stop-id", 99_700.0))
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+    pt.record_trade.assert_called_once()
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.direction == "long"
+    assert stats.exit == 99_700.0
+    # PnL = (99700 - 100000) * 2 = -600
+    assert abs(stats.pnl - (-600.0)) < 1.0
+
+
+def test_tp2_fill_closes_position():
+    from trade_manager import TradeManager, TP2_RESTING
+    from models import Position
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    pos = Position(direction="long", contracts=1, entry_price=100_000.0,
+                   stop=100_020.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=TP2_RESTING, opened_at=0.0)
+    pos.stop_order_id = None
+    pos.tp1_order_id = None
+    pos.tp2_order_id = "tp2-id"
+    tm.open_position = pos
+    exec_eng.open_position = pos
+    asyncio.run(tm.on_fill("tp2-id", 100_600.0))
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+    pt.record_trade.assert_called_once()
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.pnl == pytest.approx(600.0)
+    assert stats.fsm_exit_state == TP2_RESTING
