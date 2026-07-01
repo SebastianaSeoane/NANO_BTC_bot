@@ -143,6 +143,7 @@ async def main() -> None:
                         "event": "signal_generated", "ts": time.time(),
                         "direction": sig.direction, "score": sig.score,
                         "regime": sig.regime.label,
+                        "contracts": sized.contracts,
                     })
                 else:
                     await metrics_queue.put({"event": "signal_rejected_by_risk", "ts": time.time()})

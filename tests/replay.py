@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 sys.path.insert(0, ".")
 
-from feature_store import FeatureStore
+from feature_store import FeatureEngine
 from models import Candle, MarketSnapshot, Trade
 from research import ResearchEngine
 from signal_engine import SignalEngine
@@ -236,7 +236,7 @@ def pipeline_replay(
     if config is None:
         config = MockConfig()
 
-    feature_store = FeatureStore()
+    feature_store = FeatureEngine()
     research_engine = ResearchEngine()
     signal_engine = SignalEngine(config)
 
