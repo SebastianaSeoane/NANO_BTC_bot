@@ -3,21 +3,20 @@ import asyncio
 import json
 import logging
 import time
-from itertools import count
+from uuid import uuid4
 
+import httpx
+import jwt
 import websockets
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from websockets.exceptions import ConnectionClosed
 
-from config import Config
+from config import Config, REST_URL, WS_URL
 
 logger = logging.getLogger(__name__)
 
 
-class GatewayError(Exception):
-    pass
-
-
-class ExchangeGateway:
+class CoinbaseGateway:
     def __init__(self, config: Config, metrics_queue: asyncio.Queue) -> None:
         self.raw_queue: asyncio.Queue[dict] = asyncio.Queue()
         self.last_heartbeat_ts: float = time.monotonic()
@@ -26,143 +25,90 @@ class ExchangeGateway:
 
         self._config = config
         self._metrics_queue = metrics_queue
-        self._pending: dict[int, asyncio.Future] = {}
-        self._id_gen = count(1)
         self._channels: list[str] = []
-        self._access_token: str = ""
         self._ws = None
-        self._backoff = [1, 2, 4, 8, 16, 30]
-        self._hb_task: asyncio.Task | None = None
-        self._refresh_task: asyncio.Task | None = None
+        self._backoff = [1, 2, 4, 8, 16, 30, 60]
 
-    async def _bootstrap_send(self, method: str, params: dict) -> dict:
-        """Send a single request and receive its response directly.
-
-        Used during connect() before the receive loop is running.
-        Cannot use _send_raw/_pending because those need the receive loop.
-        """
-        msg_id = next(self._id_gen)
-        t0 = time.monotonic()
-        await self._ws.send(json.dumps({
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "method": method,
-            "params": params,
-        }))
-        raw = await asyncio.wait_for(self._ws.recv(), timeout=10.0)
-        self.last_roundtrip_ms = (time.monotonic() - t0) * 1000
-        resp = json.loads(raw)
-        if "error" in resp:
-            raise GatewayError(str(resp["error"]))
-        return resp.get("result", {})
-
-    async def connect(self) -> None:
-        self._ws = await websockets.connect(
-            self._config.WS_URL,
-            ping_interval=None,
-            max_size=2 ** 20,
+    def _build_jwt(self) -> str:
+        key_bytes = self._config.CDP_PRIVATE_KEY.encode()
+        private_key = load_pem_private_key(key_bytes, password=None)
+        now = int(time.time())
+        payload = {
+            "sub": self._config.CDP_KEY_NAME,
+            "iss": "cdp",
+            "nbf": now,
+            "exp": now + 120,
+        }
+        return jwt.encode(
+            payload,
+            private_key,
+            algorithm="ES256",
+            headers={"kid": self._config.CDP_KEY_NAME, "nonce": str(uuid4())},
         )
-        result = await self._bootstrap_send("public/auth", {
-            "grant_type": "client_credentials",
-            "client_id": self._config.CLIENT_ID,
-            "client_secret": self._config.CLIENT_SECRET,
-        })
-        self._access_token = result["access_token"]
-        self.connected = True
-        self.last_heartbeat_ts = time.monotonic()
-        if self._channels:
-            await self._bootstrap_send("public/subscribe", {"channels": self._channels})
 
-    async def _send_raw(self, method: str, params: dict) -> dict:
-        msg_id = next(self._id_gen)
-        loop = asyncio.get_running_loop()
-        fut = loop.create_future()
-        self._pending[msg_id] = fut
-        t0 = time.monotonic()
-        try:
-            await self._ws.send(json.dumps({
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "method": method,
-                "params": params,
-            }))
-            result = await asyncio.wait_for(fut, timeout=10.0)
-            self.last_roundtrip_ms = (time.monotonic() - t0) * 1000
-            return result
-        except Exception:
-            self._pending.pop(msg_id, None)
-            raise
-
-    async def send(self, method: str, params: dict) -> dict:
-        return await self._send_raw(method, params)
+    def _build_subscribe_msg(self, channel: str) -> dict:
+        msg: dict = {
+            "type": "subscribe",
+            "product_ids": [self._config.SYMBOL],
+            "channel": channel,
+            "api_key": self._config.CDP_KEY_NAME,
+            "timestamp": str(int(time.time())),
+            "signature": self._build_jwt(),
+        }
+        if channel == "candles":
+            msg["granularity"] = "ONE_MINUTE"
+        return msg
 
     async def subscribe(self, channels: list[str]) -> None:
         self._channels = list(channels)
-        # Only call _send_raw if connected (receive loop is running)
-        if self.connected:
-            await self._send_raw("public/subscribe", {"channels": self._channels})
+        if self.connected and self._ws is not None:
+            for ch in channels:
+                await self._ws.send(json.dumps(self._build_subscribe_msg(ch)))
 
-    async def _token_refresh_loop(self) -> None:
-        await asyncio.sleep(800)
-        while True:
-            try:
-                result = await self._send_raw("public/auth", {
-                    "grant_type": "client_credentials",
-                    "client_id": self._config.CLIENT_ID,
-                    "client_secret": self._config.CLIENT_SECRET,
-                })
-                self._access_token = result["access_token"]
-            except Exception as exc:
-                logger.warning("Token refresh failed: %s", exc)
-            await asyncio.sleep(800)
-
-    async def _heartbeat_loop(self) -> None:
-        while True:
-            await asyncio.sleep(10)
-            try:
-                await self._send_raw("public/test", {})
-                self.last_heartbeat_ts = time.monotonic()
-            except Exception as exc:
-                logger.warning("Heartbeat failed: %s", exc)
+    async def get_product(self) -> dict:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(
+                f"{REST_URL}/products/{self._config.SYMBOL}",
+                headers={"Authorization": f"Bearer {self._build_jwt()}"},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            return resp.json()
 
     def _dispatch(self, msg: dict) -> None:
-        if "id" in msg and msg["id"] in self._pending:
-            fut = self._pending.pop(msg["id"])
-            if not fut.done():
-                if "error" in msg:
-                    fut.set_exception(GatewayError(str(msg["error"])))
-                else:
-                    fut.set_result(msg.get("result", {}))
-        elif msg.get("method") == "subscription":
-            params = msg.get("params", {})
-            self.raw_queue.put_nowait(params)
-        elif msg.get("method") in ("heartbeat", "test_request"):
+        if msg.get("channel") == "heartbeat":
             self.last_heartbeat_ts = time.monotonic()
+        else:
+            self.raw_queue.put_nowait(msg)
+
+    async def _connect(self) -> None:
+        self._ws = await websockets.connect(
+            WS_URL, ping_interval=None, max_size=2 ** 20,
+        )
+        self.connected = True
+        self.last_heartbeat_ts = time.monotonic()
+        for ch in self._channels:
+            await self._ws.send(json.dumps(self._build_subscribe_msg(ch)))
 
     async def run(self) -> None:
         attempt = 0
         while True:
             try:
-                await self.connect()
+                await self._connect()
                 attempt = 0
-                if self._hb_task and not self._hb_task.done():
-                    self._hb_task.cancel()
-                if self._refresh_task and not self._refresh_task.done():
-                    self._refresh_task.cancel()
-                self._hb_task = asyncio.create_task(self._heartbeat_loop())
-                self._refresh_task = asyncio.create_task(self._token_refresh_loop())
                 async for raw in self._ws:
-                    msg = json.loads(raw)
-                    self._dispatch(msg)
+                    self._dispatch(json.loads(raw))
             except (ConnectionClosed, OSError, Exception) as exc:
                 self.connected = False
                 delay = self._backoff[min(attempt, len(self._backoff) - 1)]
                 logger.warning("Disconnected (%s). Reconnect in %ds", exc, delay)
                 await self._metrics_queue.put({
-                    "event": "disconnect",
-                    "ts": time.time(),
-                    "attempt": attempt,
-                    "reason": str(exc),
+                    "event": "disconnect", "ts": time.time(),
+                    "attempt": attempt, "reason": str(exc),
                 })
                 await asyncio.sleep(delay)
                 attempt += 1
+
+
+# Alias so that main.py (not yet migrated) can still import ExchangeGateway
+ExchangeGateway = CoinbaseGateway
