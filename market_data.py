@@ -3,147 +3,131 @@ import asyncio
 import logging
 import time
 from collections import deque
+from datetime import datetime, timezone
+from typing import Callable
 
 from models import Candle, MarketSnapshot, Trade
+from order_book import OrderBookEngine
 
 logger = logging.getLogger(__name__)
-
 _STALE_TIMEOUT_S = 5.0
 
 
 class MarketDataEngine:
     def __init__(self) -> None:
+        self._book = OrderBookEngine()
+        self._min1_buffer: list[Candle] = []
+        self._prev_candle_oi: float = 0.0
+        self._last_update_ts: float = 0.0
+        self._get_equity: Callable[[], float] = lambda: 0.0
+
         self.snapshot: MarketSnapshot = MarketSnapshot(
-            timestamp=0.0,
-            received_at=0.0,
-            best_bid=0.0,
-            best_ask=0.0,
-            mid_price=0.0,
-            mark_price=0.0,
-            index_price=0.0,
-            funding_rate=0.0,
-            next_funding_ts=0,
-            open_interest=0.0,
-            open_interest_change=0.0,
-            bids=[],
-            asks=[],
+            timestamp=0.0, received_at=0.0,
+            best_bid=0.0, best_ask=0.0, mid_price=0.0,
+            mark_price=0.0, index_price=0.0,
+            funding_rate=0.0, next_funding_ts=0,
+            open_interest=0.0, open_interest_change=0.0,
+            bids=[], asks=[],
             last_trades=deque(maxlen=500),
             candles_3m=deque(maxlen=500),
-            equity=0.0,
-            margin_used=0.0,
-            unrealized_pnl=0.0,
-            realized_pnl_today=0.0,
+            equity=0.0, margin_used=0.0,
+            unrealized_pnl=0.0, realized_pnl_today=0.0,
             is_stale=True,
         )
-        self._expected_change_id: int | None = None
-        self._last_update_ts: float = 0.0
-        self._prev_candle_oi: float = 0.0
 
-    def _apply_book(self, data: dict) -> None:
+    def set_equity_source(self, fn: Callable[[], float]) -> None:
+        self._get_equity = fn
+
+    def _apply_l2(self, msg: dict) -> None:
+        self._book.apply(msg)
         snap = self.snapshot
-        if data.get("type") == "snapshot":
-            snap.bids = sorted([(p, s) for p, s in data["bids"]], key=lambda x: -x[0])[:20]
-            snap.asks = sorted([(p, s) for p, s in data["asks"]], key=lambda x: x[0])[:20]
-            self._expected_change_id = data.get("change_id")
-        else:
-            change_id = data.get("change_id")
-            prev_id = data.get("prev_change_id")
-            if self._expected_change_id is not None and prev_id != self._expected_change_id:
-                logger.warning(
-                    "Book sequence gap: expected %s got prev %s",
-                    self._expected_change_id,
-                    prev_id,
-                )
-            self._expected_change_id = change_id
-            bid_map = {p: s for p, s in snap.bids}
-            ask_map = {p: s for p, s in snap.asks}
-            for p, s in data.get("bids", []):
-                if s == 0:
-                    bid_map.pop(p, None)
-                else:
-                    bid_map[p] = s
-            for p, s in data.get("asks", []):
-                if s == 0:
-                    ask_map.pop(p, None)
-                else:
-                    ask_map[p] = s
-            snap.bids = sorted(bid_map.items(), key=lambda x: -x[0])[:20]
-            snap.asks = sorted(ask_map.items(), key=lambda x: x[0])[:20]
+        snap.bids = self._book.bids
+        snap.asks = self._book.asks
+        snap.best_bid = self._book.best_bid
+        snap.best_ask = self._book.best_ask
+        snap.mid_price = self._book.mid_price
 
-        if snap.bids and snap.asks:
-            snap.best_bid = snap.bids[0][0]
-            snap.best_ask = snap.asks[0][0]
-            snap.mid_price = (snap.best_bid + snap.best_ask) / 2
+    def _apply_trades(self, trades: list[dict]) -> None:
+        for t in trades:
+            self.snapshot.last_trades.append(Trade(
+                price=float(t["price"]),
+                size=float(t["size"]),
+                direction="buy" if t["side"].upper() == "BUY" else "sell",
+                ts=int(datetime.fromisoformat(
+                    t["time"].replace("Z", "+00:00")).timestamp() * 1000),
+            ))
 
-    def _apply_trades(self, data: list[dict]) -> None:
-        for t in data:
-            self.snapshot.last_trades.append(
-                Trade(
-                    price=t["price"],
-                    size=t["amount"],
-                    direction=t["direction"],
-                    ts=t["timestamp"],
-                )
-            )
-
-    def _apply_ticker(self, data: dict) -> None:
+    def _apply_ticker(self, ticker: dict) -> None:
         snap = self.snapshot
-        snap.mark_price = data.get("mark_price", snap.mark_price)
-        snap.index_price = data.get("index_price", snap.index_price)
-        snap.open_interest = data.get("open_interest", snap.open_interest)
-        snap.timestamp = float(data.get("timestamp", snap.timestamp))
+        price = float(ticker.get("price", snap.mark_price))
+        snap.mark_price = float(ticker.get("mark_price", price))
+        snap.index_price = float(ticker.get("index_price", snap.index_price))
+        snap.open_interest = float(ticker.get("open_interest", snap.open_interest))
+        if "funding_rate" in ticker:
+            snap.funding_rate = float(ticker["funding_rate"])
+        if "best_bid" in ticker:
+            snap.best_bid = float(ticker["best_bid"])
+        if "best_ask" in ticker:
+            snap.best_ask = float(ticker["best_ask"])
+            snap.mid_price = (snap.best_bid + snap.best_ask) / 2.0
 
-    def _apply_perpetual(self, data: dict) -> None:
-        self.snapshot.funding_rate = data.get("interest", self.snapshot.funding_rate)
-        self.snapshot.next_funding_ts = data.get("timestamp", self.snapshot.next_funding_ts)
-
-    def _apply_candle(self, data: dict) -> None:
-        if data.get("status") != "closed":
-            return
-        candle = Candle(
-            ts=data["tick"],
-            open=data["open"],
-            high=data["high"],
-            low=data["low"],
-            close=data["close"],
-            volume=data["volume"],
+    def _apply_candle(self, candle: dict) -> None:
+        bar = Candle(
+            ts=int(candle["start"]),
+            open=float(candle["open"]),
+            high=float(candle["high"]),
+            low=float(candle["low"]),
+            close=float(candle["close"]),
+            volume=float(candle["volume"]),
         )
-        self.snapshot.candles_3m.append(candle)
-        self.snapshot.open_interest_change = self.snapshot.open_interest - self._prev_candle_oi
-        self._prev_candle_oi = self.snapshot.open_interest
+        self._min1_buffer.append(bar)
+        if len(self._min1_buffer) >= 3:
+            three = self._min1_buffer[-3:]
+            bar_3m = Candle(
+                ts=three[0].ts,
+                open=three[0].open,
+                high=max(c.high for c in three),
+                low=min(c.low for c in three),
+                close=three[2].close,
+                volume=sum(c.volume for c in three),
+            )
+            self.snapshot.candles_3m.append(bar_3m)
+            self.snapshot.open_interest_change = (
+                self.snapshot.open_interest - self._prev_candle_oi
+            )
+            self._prev_candle_oi = self.snapshot.open_interest
+            self._min1_buffer.clear()
 
-    def _apply_portfolio(self, data: dict) -> None:
-        snap = self.snapshot
-        snap.equity = data.get("equity", snap.equity)
-        snap.margin_used = data.get("maintenance_margin", snap.margin_used)
-        snap.unrealized_pnl = data.get("session_upl", snap.unrealized_pnl)
-        snap.realized_pnl_today = data.get("session_rpl", snap.realized_pnl_today)
+    def _maybe_mark_stale(self) -> None:
+        if time.monotonic() - self._last_update_ts > _STALE_TIMEOUT_S:
+            self.snapshot.is_stale = True
 
-    def _route(self, params: dict) -> bool:
-        channel = params.get("channel", "")
-        data = params.get("data", {})
+    def _route(self, msg: dict) -> bool:
+        channel = msg.get("channel", "")
+        events = msg.get("events", [])
 
-        if channel.startswith("book."):
-            self._apply_book(data)
-        elif channel.startswith("trades."):
-            self._apply_trades(data)
-        elif channel.startswith("ticker."):
-            self._apply_ticker(data)
-        elif channel.startswith("perpetual."):
-            self._apply_perpetual(data)
-        elif channel.startswith("chart.trades."):
-            self._apply_candle(data)
-        elif channel.startswith("user.portfolio."):
-            self._apply_portfolio(data)
-        elif channel.startswith("user.changes."):
-            return False  # execution engine handles these
+        if channel == "l2_data":
+            self._apply_l2(msg)
+        elif channel == "market_trades":
+            for event in events:
+                self._apply_trades(event.get("trades", []))
+        elif channel == "ticker":
+            for event in events:
+                for ticker in event.get("tickers", []):
+                    self._apply_ticker(ticker)
+        elif channel == "candles":
+            for event in events:
+                for candle in event.get("candles", []):
+                    self._apply_candle(candle)
+        elif channel in ("user", "subscriptions"):
+            return False
         else:
             return False
 
-        ts = time.monotonic()
-        self.snapshot.received_at = ts
+        self.snapshot.equity = self._get_equity()
+        self.snapshot.received_at = time.monotonic()
         self.snapshot.is_stale = False
-        self._last_update_ts = ts
+        self._last_update_ts = time.monotonic()
         return True
 
     async def run(
@@ -154,12 +138,12 @@ class MarketDataEngine:
     ) -> None:
         while True:
             try:
-                params = await asyncio.wait_for(raw_queue.get(), timeout=_STALE_TIMEOUT_S)
-                published = self._route(params)
+                msg = await asyncio.wait_for(raw_queue.get(), timeout=_STALE_TIMEOUT_S)
+                published = self._route(msg)
                 raw_queue.task_done()
-                if published and len(self.snapshot.candles_3m) >= 100:
+                if published and len(self.snapshot.candles_3m) >= 21:
                     await feature_queue.put(self.snapshot)
             except asyncio.TimeoutError:
-                if time.monotonic() - self._last_update_ts > _STALE_TIMEOUT_S:
-                    self.snapshot.is_stale = True
+                self._maybe_mark_stale()
+                if self.snapshot.is_stale:
                     logger.warning("MarketSnapshot is stale")
