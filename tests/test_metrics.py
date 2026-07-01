@@ -116,15 +116,15 @@ class TestMetricsLogger:
             # Timestamp is added by run(), not _write()
             assert "ts" not in parsed
 
-    def test_write_prints_to_stdout(self, capsys):
-        """Test that _write prints JSON line to stdout."""
+    def test_write_does_not_print_to_stdout(self, capsys):
+        """Test that _write writes to file only, not stdout."""
         with tempfile.TemporaryDirectory() as tmpdir:
             ml = MetricsLogger(tmpdir, retain_days=30)
             event = {"event": "test", "value": 42}
             ml._write(event)
 
             captured = capsys.readouterr()
-            assert '{"event": "test", "value": 42' in captured.out
+            assert captured.out == ""
 
     @pytest.mark.asyncio
     async def test_run_processes_queue(self):

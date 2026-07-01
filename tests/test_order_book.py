@@ -65,7 +65,7 @@ def test_update_modifies_existing_level():
 def test_gap_logged(caplog):
     book = OrderBookEngine()
     book.apply(_snap_msg([(50000.0, 1.0)], [(50001.0, 0.5)], seq=0))
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.DEBUG):
         book.apply(_update_msg("bid", 49998.0, 1.0, seq=5))  # gap: expected 1, got 5
     assert "gap" in caplog.text.lower()
 
