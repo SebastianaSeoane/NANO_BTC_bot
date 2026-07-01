@@ -32,6 +32,29 @@ class ExchangeGateway:
         self._access_token: str = ""
         self._ws = None
         self._backoff = [1, 2, 4, 8, 16, 30]
+        self._hb_task: asyncio.Task | None = None
+        self._refresh_task: asyncio.Task | None = None
+
+    async def _bootstrap_send(self, method: str, params: dict) -> dict:
+        """Send a single request and receive its response directly.
+
+        Used during connect() before the receive loop is running.
+        Cannot use _send_raw/_pending because those need the receive loop.
+        """
+        msg_id = next(self._id_gen)
+        t0 = time.monotonic()
+        await self._ws.send(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "method": method,
+            "params": params,
+        }))
+        raw = await asyncio.wait_for(self._ws.recv(), timeout=10.0)
+        self.last_roundtrip_ms = (time.monotonic() - t0) * 1000
+        resp = json.loads(raw)
+        if "error" in resp:
+            raise GatewayError(str(resp["error"]))
+        return resp.get("result", {})
 
     async def connect(self) -> None:
         self._ws = await websockets.connect(
@@ -39,7 +62,7 @@ class ExchangeGateway:
             ping_interval=None,
             max_size=2 ** 20,
         )
-        result = await self._send_raw("public/auth", {
+        result = await self._bootstrap_send("public/auth", {
             "grant_type": "client_credentials",
             "client_id": self._config.CLIENT_ID,
             "client_secret": self._config.CLIENT_SECRET,
@@ -48,34 +71,36 @@ class ExchangeGateway:
         self.connected = True
         self.last_heartbeat_ts = time.monotonic()
         if self._channels:
-            await self._resubscribe()
+            await self._bootstrap_send("public/subscribe", {"channels": self._channels})
 
     async def _send_raw(self, method: str, params: dict) -> dict:
         msg_id = next(self._id_gen)
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
         self._pending[msg_id] = fut
-        payload = json.dumps({
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "method": method,
-            "params": params,
-        })
         t0 = time.monotonic()
-        await self._ws.send(payload)
-        result = await asyncio.wait_for(fut, timeout=10.0)
-        self.last_roundtrip_ms = (time.monotonic() - t0) * 1000
-        return result
+        try:
+            await self._ws.send(json.dumps({
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "method": method,
+                "params": params,
+            }))
+            result = await asyncio.wait_for(fut, timeout=10.0)
+            self.last_roundtrip_ms = (time.monotonic() - t0) * 1000
+            return result
+        except Exception:
+            self._pending.pop(msg_id, None)
+            raise
 
     async def send(self, method: str, params: dict) -> dict:
         return await self._send_raw(method, params)
 
     async def subscribe(self, channels: list[str]) -> None:
         self._channels = list(channels)
-        await self._resubscribe()
-
-    async def _resubscribe(self) -> None:
-        await self._send_raw("public/subscribe", {"channels": self._channels})
+        # Only call _send_raw if connected (receive loop is running)
+        if self.connected:
+            await self._send_raw("public/subscribe", {"channels": self._channels})
 
     async def _token_refresh_loop(self) -> None:
         await asyncio.sleep(800)
@@ -120,8 +145,12 @@ class ExchangeGateway:
             try:
                 await self.connect()
                 attempt = 0
-                asyncio.create_task(self._heartbeat_loop())
-                asyncio.create_task(self._token_refresh_loop())
+                if self._hb_task and not self._hb_task.done():
+                    self._hb_task.cancel()
+                if self._refresh_task and not self._refresh_task.done():
+                    self._refresh_task.cancel()
+                self._hb_task = asyncio.create_task(self._heartbeat_loop())
+                self._refresh_task = asyncio.create_task(self._token_refresh_loop())
                 async for raw in self._ws:
                     msg = json.loads(raw)
                     self._dispatch(msg)
