@@ -1,7 +1,7 @@
 import math
 from collections import deque
 from models import MarketSnapshot, Candle, Trade
-from feature_store import FeatureStore, _std, _percentile_rank
+from feature_store import FeatureEngine, FeatureStore, _std, _percentile_rank
 
 
 def _make_snapshot(n_candles: int = 25, n_trades: int = 50) -> MarketSnapshot:
@@ -111,3 +111,36 @@ def test_percentile_rank_helper():
     assert _percentile_rank(50.0, deque(values)) == 50.0
     assert _percentile_rank(0.0, deque(values)) == 0.0
     assert _percentile_rank(99.0, deque(values)) == 99.0
+
+
+def test_feature_engine_class_exists():
+    fe = FeatureEngine()
+    assert fe is not None
+
+
+def test_vwap_computed():
+    from feature_store import FeatureEngine
+    snap = _make_snapshot(n_candles=25)
+    # Add some trades with known prices and sizes
+    from models import Trade
+    from collections import deque
+    trades = deque(maxlen=500)
+    trades.append(Trade(price=100_000.0, size=1.0, direction='buy', ts=1000))
+    trades.append(Trade(price=101_000.0, size=1.0, direction='buy', ts=2000))
+    snap.last_trades = trades
+    fe = FeatureEngine()
+    # Prime VWAP with those trades
+    fe._vwap_cum_pv = 100_000.0 + 101_000.0
+    fe._vwap_cum_vol = 2.0
+    result = fe.compute(snap)
+    assert result is not None
+    assert abs(result.vwap - 100_500.0) < 1.0
+
+
+def test_poc_price_is_float():
+    from feature_store import FeatureEngine
+    snap = _make_snapshot(n_candles=25)
+    fe = FeatureEngine()
+    result = fe.compute(snap)
+    assert result is not None
+    assert isinstance(result.poc_price, float)
