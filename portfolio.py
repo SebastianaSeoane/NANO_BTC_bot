@@ -43,11 +43,11 @@ class PortfolioMonitor:
     # Setter methods
     # ------------------------------------------------------------------
 
-    def set_execution_engine(self, eng) -> None:
+    def set_execution_engine(self, eng: object) -> None:
         """Inject the execution engine (used by circuit breaker to cancel orders)."""
         self._execution_engine = eng
 
-    def set_performance_tracker(self, pt) -> None:
+    def set_performance_tracker(self, pt: object) -> None:
         """Inject the performance tracker for recording trade stats."""
         self._performance_tracker = pt
 
@@ -161,7 +161,10 @@ class PortfolioMonitor:
         })
         # Paper mode: cancel all simulated orders via execution_engine if available
         if self._execution_engine is not None:
-            await self._execution_engine.cancel_all()
+            try:
+                await self._execution_engine.cancel_all()
+            except Exception as exc:
+                logger.warning("cancel_all failed during circuit breaker: %s", exc)
         raise SystemExit(f"Circuit breaker: {reason}")
 
     # ------------------------------------------------------------------

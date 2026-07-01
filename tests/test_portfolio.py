@@ -394,7 +394,7 @@ async def test_fire_circuit_breaker_still_halts_if_cancel_raises():
     s.set_execution_engine(eng)
     gw = _gateway()
     q: asyncio.Queue = asyncio.Queue()
-    with pytest.raises((SystemExit, Exception)):
+    with pytest.raises(SystemExit):
         await s._fire_circuit_breaker("latency=9999ms", gw, q)
     assert s.halt is True
 
