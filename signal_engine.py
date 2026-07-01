@@ -64,41 +64,50 @@ class SignalEngine:
             reject(f"queue_imbalance={f.queue_imbalance:.2f}")
             return None
 
-        # Try long
-        if (
-            result.long_score >= result.regime.score_threshold
-            and f.weighted_ofi > 0
-            and f.delta_vol > 0
-            and f.aggressive_buy_pct > 0.55
-            and f.funding_rate < cfg.MAX_FUNDING_LONG
-        ):
-            return Signal(
-                timestamp=result.timestamp,
-                direction="long",
-                score=result.long_score,
-                regime=result.regime,
-                features=f,
-                research=result,
-                rejection_reason=None,
-            )
+        # Determine which direction(s) clear the score threshold
+        long_qualifies = result.long_score >= result.regime.score_threshold
+        short_qualifies = result.short_score >= result.regime.score_threshold
 
-        # Try short
-        if (
-            result.short_score >= result.regime.score_threshold
-            and f.weighted_ofi < 0
-            and f.delta_vol < 0
-            and f.aggressive_sell_pct > 0.55
-            and f.funding_rate > -cfg.MAX_FUNDING_SHORT
-        ):
-            return Signal(
-                timestamp=result.timestamp,
-                direction="short",
-                score=result.short_score,
-                regime=result.regime,
-                features=f,
-                research=result,
-                rejection_reason=None,
-            )
+        if not long_qualifies and not short_qualifies:
+            reject(f"no_direction long={result.long_score:.1f} short={result.short_score:.1f}")
+            return None
 
-        reject(f"no_direction long={result.long_score:.1f} short={result.short_score:.1f}")
-        return None
+        # Pick higher-scoring direction if both qualify, otherwise the one that qualifies
+        if long_qualifies and short_qualifies:
+            direction = "long" if result.long_score >= result.short_score else "short"
+        elif long_qualifies:
+            direction = "long"
+        else:
+            direction = "short"
+
+        score = result.long_score if direction == "long" else result.short_score
+
+        # Apply directional condition checks for the chosen direction
+        if direction == "long":
+            if not (
+                f.weighted_ofi > 0
+                and f.delta_vol > 0
+                and f.aggressive_buy_pct > 0.55
+                and f.funding_rate < cfg.MAX_FUNDING_LONG
+            ):
+                reject(f"long_conditions_failed long={result.long_score:.1f}")
+                return None
+        else:
+            if not (
+                f.weighted_ofi < 0
+                and f.delta_vol < 0
+                and f.aggressive_sell_pct > 0.55
+                and f.funding_rate > -cfg.MAX_FUNDING_SHORT
+            ):
+                reject(f"short_conditions_failed short={result.short_score:.1f}")
+                return None
+
+        return Signal(
+            timestamp=result.timestamp,
+            direction=direction,
+            score=score,
+            regime=result.regime,
+            features=f,
+            research=result,
+            rejection_reason=None,
+        )

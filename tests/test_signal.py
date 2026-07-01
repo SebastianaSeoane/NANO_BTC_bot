@@ -60,6 +60,26 @@ def test_valid_long_signal_passes():
     assert result is not None
     assert result.direction == "long"
     assert result.rejection_reason is None
+    assert result.score == 92.0
+
+
+def test_valid_short_signal_passes():
+    engine = SignalEngine(_make_config())
+    result = engine.evaluate(
+        _research(
+            long_score=50.0,
+            short_score=90.0,
+            weighted_ofi=-80.0,
+            delta_vol=-200.0,
+            aggressive_buy_pct=0.25,
+            aggressive_sell_pct=0.75,
+            funding_rate=0.00005,
+        ),
+        open_position=None,
+    )
+    assert result is not None
+    assert result.direction == "short"
+    assert result.score == 90.0
 
 
 def test_no_squeeze_rejected():
