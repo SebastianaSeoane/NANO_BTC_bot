@@ -74,8 +74,11 @@ async def main() -> None:
     while not gateway.connected:
         await asyncio.sleep(0.1)
 
-    product = await gateway.get_product()
-    # BTC-PERP-INTX: contract value = 1.0 USD per contract (perpetual futures)
+    try:
+        await gateway.get_product()
+    except Exception as exc:
+        logger.warning("get_product failed (continuing): %s", exc)
+    # BTC-PERP-INTX: 1 contract = 1 USD notional
     contract_value = 1.0
     logger.info("Product %s: contract_value=%s", config.SYMBOL, contract_value)
 
