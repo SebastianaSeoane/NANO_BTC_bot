@@ -26,7 +26,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 CHANNELS = [
-    "heartbeat",
+    "heartbeats",
     "level2",
     "market_trades",
     "ticker",

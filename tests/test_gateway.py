@@ -70,7 +70,7 @@ def test_heartbeat_updates_ts():
     from gateway import CoinbaseGateway
     gw = CoinbaseGateway(_make_config(), asyncio.Queue())
     before = gw.last_heartbeat_ts
-    gw._dispatch({"channel": "heartbeat", "events": []})
+    gw._dispatch({"channel": "heartbeats", "events": []})
     assert gw.last_heartbeat_ts > before
 
 

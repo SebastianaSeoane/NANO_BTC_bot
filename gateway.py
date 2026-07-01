@@ -83,7 +83,7 @@ class CoinbaseGateway:
             return resp.json()
 
     def _dispatch(self, msg: dict) -> None:
-        if msg.get("channel") == "heartbeat":
+        if msg.get("channel") == "heartbeats":
             self.last_heartbeat_ts = time.monotonic()
         else:
             self.raw_queue.put_nowait(msg)
