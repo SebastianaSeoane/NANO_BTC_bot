@@ -203,7 +203,14 @@ async def main() -> None:
         sys.exit(0)
 
 
+def _suppress_ws_cleanup(args: sys.UnraisableHookArgs) -> None:
+    if args.exc_type is RuntimeError and "no running event loop" in str(args.exc_value):
+        return
+    sys.__unraisablehook__(args)
+
+
 if __name__ == "__main__":
+    sys.unraisablehook = _suppress_ws_cleanup
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
