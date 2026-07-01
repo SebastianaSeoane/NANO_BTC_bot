@@ -1,4 +1,3 @@
-import pytest
 import logging
 from order_book import OrderBookEngine
 
@@ -51,7 +50,7 @@ def test_update_adds_new_level():
 def test_update_removes_level_on_zero_qty():
     book = OrderBookEngine()
     book.apply(_snap_msg([(50000.0, 1.0), (49999.0, 2.0)], [(50001.0, 0.5)]))
-    book.apply(_update_msg("bid", 50000.0, 0.0, seq=1))
+    book.apply(_update_msg("bid", 50000.0, 0, seq=1))
     assert book.best_bid == 49999.0
 
 
@@ -84,3 +83,11 @@ def test_top_n_bids():
     book.apply(_snap_msg(bids, [(50010.0, 1.0)]))
     assert len(book.top_n_bids(5)) == 5
     assert book.top_n_bids(5)[0][0] == 50000.0
+
+
+def test_top_n_asks():
+    book = OrderBookEngine()
+    asks = [(50010.0 + i, 1.0) for i in range(10)]
+    book.apply(_snap_msg([(50000.0, 1.0)], asks))
+    assert len(book.top_n_asks(5)) == 5
+    assert book.top_n_asks(5)[0][0] == 50010.0

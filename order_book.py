@@ -33,10 +33,11 @@ class OrderBookEngine:
 
     @property
     def spread_bps(self) -> float:
-        mid = self.mid_price
+        bb, ba = self.best_bid, self.best_ask
+        mid = (bb + ba) / 2.0 if bb > 0 and ba > 0 else 0.0
         if mid <= 0:
             return 0.0
-        return (self.best_ask - self.best_bid) / mid * 10_000.0
+        return (ba - bb) / mid * 10_000.0
 
     def top_n_bids(self, n: int) -> list[tuple[float, float]]:
         return self.bids[:n]
