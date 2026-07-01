@@ -13,7 +13,7 @@ from execution import (
     ExecutionEngine,
     MagicOrderStatus,
 )
-from models import Order, Position, TradeStats
+from models import PaperOrder, Position, TradeStats
 
 
 # ---------------------------------------------------------------------------
@@ -208,13 +208,13 @@ async def test_on_fill_tp1_transitions_to_tp1_hit():
     eng = _engine()
     pos = _open_position()
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="short", price=100_300.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("tp1-1", fill_price=100_300.0)
 
@@ -232,13 +232,13 @@ async def test_fsm_tp1_hit_state_set():
     eng = _engine()
     pos = _open_position()
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="short", price=100_300.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("tp1-1", fill_price=100_300.0)
 
@@ -249,13 +249,13 @@ async def test_on_fill_tp1_sets_breakeven_stop_long():
     eng = _engine()
     pos = _open_position(direction="long", entry_price=100_000.0)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_500.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="short", price=100_300.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("tp1-1", fill_price=100_300.0)
 
@@ -270,13 +270,13 @@ async def test_on_fill_tp1_sets_breakeven_stop_short():
         stop=100_500.0, tp1=99_700.0, tp2=99_200.0,
     )
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="long", price=100_500.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="long", price=99_700.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("tp1-1", fill_price=99_700.0)
 
@@ -289,13 +289,13 @@ async def test_on_fill_tp1_updates_contracts():
     eng = _engine()
     pos = _open_position(contracts=4)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="short", price=100_300.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("tp1-1", fill_price=100_300.0)
 
@@ -312,13 +312,13 @@ async def test_on_fill_stop_closes_position():
     eng = ExecutionEngine(_config(), _gateway(), _metrics_queue(), se, 1.0)
     pos = _open_position()
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="short", price=100_300.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("stop-1", fill_price=99_500.0)
 
@@ -332,9 +332,9 @@ async def test_on_fill_stop_emits_trade_closed_metric():
     eng = ExecutionEngine(_config(), _gateway(), metrics, _signal_engine(), 1.0)
     pos = _open_position()
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("stop-1", fill_price=99_500.0)
 
@@ -355,13 +355,13 @@ async def test_on_fill_tp2_closes_position():
     # Fix: must be TP2_RESTING state (not TRAILING) for TP2 close
     pos = _open_position(fsm_state=TP2_RESTING, tp2_order_id="tp2-1")
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp2-1"] = Order(
+    eng._active_orders["tp2-1"] = PaperOrder(
         id="tp2-1", direction="short", price=100_800.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("tp2-1", fill_price=100_800.0)
 
@@ -409,9 +409,9 @@ async def test_fsm_tp2_resting_state_set():
     eng = _engine()
     pos = _open_position(fsm_state=TRAILING, tp2=100_800.0, stop=99_500.0)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=2,
-        order_type="stop_market", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="stop_market", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
 
     # mark_price strictly above tp2
@@ -427,9 +427,9 @@ async def test_update_trail_tp2_crossing_places_resting_limit():
     eng = _engine()
     pos = _open_position(fsm_state=TRAILING, tp2=100_800.0, stop=99_500.0, contracts=2)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=2,
-        order_type="stop_market", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="stop_market", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
 
     await eng.update_trail(mark_price=100_850.0, atr=50.0)
@@ -451,9 +451,9 @@ async def test_update_trail_raises_stop_long():
     eng = _engine()
     pos = _open_position(fsm_state=TRAILING, stop=99_500.0)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=98_000.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
 
     # mark_price at 100_800, atr=100 → candidate = 100_800 - 200 = 100_600 > 99_500
@@ -484,9 +484,9 @@ async def test_update_trail_lowers_stop_short():
         fsm_state=TRAILING,
     )
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="long", price=101_000.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
 
     # mark_price at 99_200, atr=100 → candidate = 99_200 + 200 = 99_400 < 100_500
@@ -519,9 +519,9 @@ async def test_trade_stats_pnl_long():
     eng = _engine()
     pos = _open_position(entry_price=100_000.0, contracts=2, stop=99_500.0)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("stop-1", fill_price=99_400.0)
 
@@ -539,9 +539,9 @@ async def test_trade_stats_pnl_short():
         stop=100_500.0, tp1=99_700.0, tp2=99_200.0,
     )
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="long", price=101_000.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("stop-1", fill_price=100_600.0)
 
@@ -555,9 +555,9 @@ async def test_trade_stats_slippage_bps():
     # stop at 99_500, fill at 99_400 → slippage = |99_400 - 99_500| / 99_500 * 10_000
     pos = _open_position(stop=99_500.0, contracts=2)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     await eng.on_fill("stop-1", fill_price=99_400.0)
 
@@ -570,13 +570,13 @@ async def test_trade_stats_pnl_uses_remaining_contracts_after_tp1():
     eng = _engine()
     pos = _open_position(entry_price=100_000.0, contracts=4, stop=99_500.0)
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
-    eng._active_orders["tp1-1"] = Order(
+    eng._active_orders["tp1-1"] = PaperOrder(
         id="tp1-1", direction="short", price=100_300.0, contracts=2,
-        order_type="limit", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="limit", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
     # TP1 fills → contracts updated to 2 (remaining), BE stop placed
     await eng.on_fill("tp1-1", fill_price=100_300.0)
@@ -603,9 +603,9 @@ async def test_handle_user_change_dispatches_fill():
     eng = _engine()
     pos = _open_position()
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="stop_market", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="stop_market", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
 
     msg = {"order": {"order_id": "stop-1", "order_state": "filled", "average_price": 99_500.0}}
@@ -639,9 +639,9 @@ async def test_run_consumes_signals_and_fills():
     # Manually open a position (bypass _enter for simplicity)
     pos = _open_position()
     eng.open_position = pos
-    eng._active_orders["stop-1"] = Order(
+    eng._active_orders["stop-1"] = PaperOrder(
         id="stop-1", direction="short", price=99_000.0, contracts=4,
-        order_type="stop_market", reduce_only=True, status="open", placed_at=time.monotonic(),
+        order_type="stop_market", reduce_only=True, post_only=False, status="open", placed_at=time.monotonic(),
     )
 
     # Enqueue a fill message

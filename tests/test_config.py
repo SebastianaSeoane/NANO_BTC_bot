@@ -7,10 +7,32 @@ def test_config_loads_cdp_keys():
     env = {
         "CDP_KEY_NAME": "organizations/abc/apiKeys/xyz",
         "CDP_PRIVATE_KEY": "-----BEGIN EC PRIVATE KEY-----\\nfake\\n-----END EC PRIVATE KEY-----",
+        "SYMBOL": "BTC-PERP-INTX",
+        "PAPER_BALANCE": "10000.0",
+        "MAX_LEVERAGE": "3.0",
+        "LIQ_SAFETY_RATIO": "0.30",
+        "MAX_FUNDING_LONG": "0.0001",
+        "MAX_FUNDING_SHORT": "0.0001",
+        "MAX_SPREAD_BPS": "10",
+        "MIN_BOOK_DEPTH_USD": "5000",
+        "MIN_VOLUME_PERCENTILE": "20",
+        "MAX_BOOK_IMBALANCE": "0.80",
+        "MIN_TRADE_INTERVAL_S": "300",
+        "MAX_QUEUE_SECS": "30",
+        "URGENCY_CROSS_THRESHOLD": "1.8",
+        "MAX_SLIPPAGE_PCT": "0.001",
+        "DAILY_DRAWDOWN_LIMIT": "0.02",
+        "MARGIN_USAGE_LIMIT": "0.90",
+        "MAX_CONSECUTIVE_LOSSES": "3",
+        "HEARTBEAT_TIMEOUT_S": "15",
+        "LATENCY_HALT_MS": "2000",
+        "LOG_DIR": "logs",
+        "LOG_RETAIN_DAYS": "30",
     }
-    with patch.dict(os.environ, env, clear=False):
-        from config import load_config
-        cfg = load_config()
+    with patch.dict(os.environ, env, clear=True):
+        import importlib, config as cfg_mod
+        importlib.reload(cfg_mod)
+        cfg = cfg_mod.load_config()
     assert cfg.CDP_KEY_NAME == "organizations/abc/apiKeys/xyz"
     assert cfg.PAPER_BALANCE == 10000.0
     assert cfg.SYMBOL == "BTC-PERP-INTX"
@@ -37,7 +59,6 @@ def test_paper_order_defaults():
 
 def test_feature_snapshot_has_vwap_and_poc():
     from models import FeatureSnapshot
-    import inspect
     fields = {f.name for f in FeatureSnapshot.__dataclass_fields__.values()}
     assert "vwap" in fields
     assert "poc_price" in fields

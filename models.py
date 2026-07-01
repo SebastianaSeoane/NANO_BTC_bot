@@ -143,9 +143,6 @@ class PaperOrder:
     is_maker: bool = True
 
 
-# Alias for backwards compatibility
-Order = PaperOrder
-
 
 @dataclass
 class Position:

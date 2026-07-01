@@ -144,6 +144,6 @@ class FeatureStore:
             open_interest=snapshot.open_interest,
             open_interest_change=snapshot.open_interest_change,
             equity=snapshot.equity,
-            vwap=snapshot.mid_price or snapshot.mark_price,
-            poc_price=snapshot.mark_price,
+            vwap=0.0,        # computed by FeatureEngine in Task 5
+            poc_price=0.0,   # computed by FeatureEngine in Task 5
         )

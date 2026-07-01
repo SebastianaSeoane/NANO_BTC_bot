@@ -4,7 +4,7 @@ import contextlib
 import logging
 import time
 
-from models import Order, Position, SizedSignal, TradeStats
+from models import PaperOrder, Position, SizedSignal, TradeStats
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,9 @@ TP2_RESTING = 3
 _FEE_BUFFER_PCT = 0.0002   # 0.02% breakeven buffer
 
 
+# NOTE: This file is rewritten in Task 6. The gateway.send() calls below
+# are Deribit-specific and will be removed. PaperOrder is used here only
+# so models.py has no backward-compat alias.
 class ExecutionEngine:
     def __init__(self, config, gateway, metrics_queue: asyncio.Queue,
                  signal_engine, contract_value: float, supervisor=None) -> None:
@@ -28,7 +31,7 @@ class ExecutionEngine:
         self._supervisor = supervisor
 
         self.open_position: Position | None = None
-        self._active_orders: dict[str, Order] = {}
+        self._active_orders: dict[str, PaperOrder] = {}
         self._stats: list[TradeStats] = []
 
     # ------------------------------------------------------------------
@@ -83,7 +86,7 @@ class ExecutionEngine:
             params["post_only"] = True
         result = await self._gateway.send(method, params)
         order_id = result["order"]["order_id"]
-        self._active_orders[order_id] = Order(
+        self._active_orders[order_id] = PaperOrder(
             id=order_id,
             direction=direction,
             price=price,
@@ -110,7 +113,7 @@ class ExecutionEngine:
         }
         result = await self._gateway.send(method, params)
         order_id = result["order"]["order_id"]
-        self._active_orders[order_id] = Order(
+        self._active_orders[order_id] = PaperOrder(
             id=order_id,
             direction=direction,
             price=stop_price,
