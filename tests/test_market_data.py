@@ -1,5 +1,3 @@
-import pytest
-from collections import deque
 from market_data import MarketDataEngine
 
 

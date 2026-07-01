@@ -3,7 +3,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Callable
 
 from models import Candle, MarketSnapshot, Trade
@@ -125,9 +125,10 @@ class MarketDataEngine:
             return False
 
         self.snapshot.equity = self._get_equity()
-        self.snapshot.received_at = time.monotonic()
+        _now = time.monotonic()
+        self.snapshot.received_at = _now
         self.snapshot.is_stale = False
-        self._last_update_ts = time.monotonic()
+        self._last_update_ts = _now
         return True
 
     async def run(
