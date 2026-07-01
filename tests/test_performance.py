@@ -1,5 +1,6 @@
 import pytest
 from models import TradeStats
+from performance import PerformanceTracker
 
 
 def _stats(pnl: float, duration_s: float = 300.0,
@@ -14,7 +15,6 @@ def _stats(pnl: float, duration_s: float = 300.0,
 
 
 def test_empty_summary_has_zero_trades():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     s = pt.summary()
     assert s["total_trades"] == 0
@@ -22,7 +22,6 @@ def test_empty_summary_has_zero_trades():
 
 
 def test_win_rate():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     for _ in range(3): pt.record_trade(_stats(100.0))
     for _ in range(2): pt.record_trade(_stats(-50.0))
@@ -31,7 +30,6 @@ def test_win_rate():
 
 
 def test_profit_factor():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     for _ in range(3): pt.record_trade(_stats(100.0))
     for _ in range(2): pt.record_trade(_stats(-50.0))
@@ -40,7 +38,6 @@ def test_profit_factor():
 
 
 def test_expectancy():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     for _ in range(3): pt.record_trade(_stats(100.0))
     for _ in range(2): pt.record_trade(_stats(-50.0))
@@ -50,7 +47,6 @@ def test_expectancy():
 
 
 def test_max_drawdown():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     pt.record_trade(_stats(100.0))
     pt.record_trade(_stats(-200.0))
@@ -61,7 +57,6 @@ def test_max_drawdown():
 
 
 def test_average_hold_time():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     pt.record_trade(_stats(10.0, duration_s=60.0))
     pt.record_trade(_stats(10.0, duration_s=120.0))
@@ -73,7 +68,6 @@ def test_average_hold_time():
 
 
 def test_maker_taker_ratio():
-    from performance import PerformanceTracker
     pt = PerformanceTracker()
     for _ in range(4): pt.record_trade(_stats(10.0, is_maker=True))
     for _ in range(1): pt.record_trade(_stats(10.0, is_maker=False))

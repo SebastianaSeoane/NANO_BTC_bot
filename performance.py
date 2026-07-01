@@ -13,7 +13,7 @@ class PerformanceTracker:
     def record_trade(self, stats: TradeStats) -> None:
         self._trades.append(stats)
 
-    def summary(self) -> dict:
+    def summary(self) -> dict[str, float | int | None]:
         trades = self._trades
         n = len(trades)
         base: dict = {
@@ -51,7 +51,7 @@ class PerformanceTracker:
             variance = sum((p - mean_pnl) ** 2 for p in pnls) / n
             std_pnl = math.sqrt(variance) if variance > 0 else 0.0
             base["sharpe"] = (mean_pnl / std_pnl * math.sqrt(365)) if std_pnl > 0 else None
-            neg_sq = [(p - mean_pnl) ** 2 for p in pnls if p < mean_pnl]
+            neg_sq = [p ** 2 for p in pnls if p < 0]
             down_std = math.sqrt(sum(neg_sq) / len(neg_sq)) if neg_sq else 0.0
             base["sortino"] = (mean_pnl / down_std * math.sqrt(365)) if down_std > 0 else None
 
