@@ -37,9 +37,6 @@ class ResearchEngine:
 
     def _score(self, f: FeatureSnapshot, squeeze: bool, regime: Regime,
                direction: str) -> float:
-        self._ofi_history.append(f.weighted_ofi)
-        self._bp_history.append(f.book_pressure)
-
         sigma_ofi = self._sigma(self._ofi_history)
         sigma_bp = self._sigma(self._bp_history)
 
@@ -92,6 +89,8 @@ class ResearchEngine:
     def analyse(self, features: FeatureSnapshot) -> ResearchResult:
         regime = _classify_regime(features)
         squeeze = features.bandwidth_percentile < 5.0
+        self._ofi_history.append(features.weighted_ofi)
+        self._bp_history.append(features.book_pressure)
         long_score = self._score(features, squeeze, regime, "long")
         short_score = self._score(features, squeeze, regime, "short")
         return ResearchResult(

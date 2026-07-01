@@ -1,4 +1,3 @@
-from collections import deque
 from models import FeatureSnapshot
 from research import ResearchEngine
 
