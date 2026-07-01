@@ -81,6 +81,8 @@ class FeatureSnapshot:
     open_interest: float
     open_interest_change: float
     equity: float
+    vwap: float
+    poc_price: float
 
 
 @dataclass
@@ -127,15 +129,22 @@ class SizedSignal:
 
 
 @dataclass
-class Order:
+class PaperOrder:
     id: str
-    direction: str
+    direction: str           # 'long' | 'short'
     price: float
     contracts: int
-    order_type: str      # 'limit'
+    order_type: str          # 'limit'
     reduce_only: bool
-    status: str          # 'open' | 'filled' | 'cancelled'
+    post_only: bool
+    status: str              # 'open' | 'filled' | 'cancelled'
     placed_at: float
+    fill_price: float | None = None
+    is_maker: bool = True
+
+
+# Alias for backwards compatibility
+Order = PaperOrder
 
 
 @dataclass

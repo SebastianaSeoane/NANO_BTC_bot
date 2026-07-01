@@ -24,6 +24,7 @@ def _features(**overrides) -> FeatureSnapshot:
         top5_bid_depth_usd=8_000.0, top5_ask_depth_usd=7_000.0,
         spread_bps=3.0, mark_price=100_000.0, funding_rate=-0.00002,
         open_interest=5_000_000.0, open_interest_change=10_000.0, equity=500.0,
+        vwap=100_000.0, poc_price=99_900.0,
     )
     defaults.update(overrides)
     return FeatureSnapshot(**defaults)

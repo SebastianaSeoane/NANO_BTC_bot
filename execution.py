@@ -90,6 +90,7 @@ class ExecutionEngine:
             contracts=contracts,
             order_type="limit",
             reduce_only=reduce_only,
+            post_only=post_only,
             status="open",
             placed_at=time.monotonic(),
         )
@@ -116,6 +117,7 @@ class ExecutionEngine:
             contracts=contracts,
             order_type="stop_market",
             reduce_only=reduce_only,
+            post_only=False,
             status="open",
             placed_at=time.monotonic(),
         )

@@ -5,13 +5,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+WS_URL = "wss://advanced-trade-ws.coinbase.com"
+REST_URL = "https://api.coinbase.com/api/v3/brokerage"
+
 
 @dataclass(frozen=True)
 class Config:
-    CLIENT_ID: str
-    CLIENT_SECRET: str
-    TESTNET: bool
+    CDP_KEY_NAME: str
+    CDP_PRIVATE_KEY: str
     SYMBOL: str
+    PAPER_BALANCE: float
     MAX_LEVERAGE: float
     LIQ_SAFETY_RATIO: float
     MAX_FUNDING_LONG: float
@@ -32,19 +35,13 @@ class Config:
     LOG_DIR: str
     LOG_RETAIN_DAYS: int
 
-    @property
-    def WS_URL(self) -> str:
-        if self.TESTNET:
-            return "wss://test.deribit.com/ws/api/v2"
-        return "wss://www.deribit.com/ws/api/v2"
-
 
 def load_config() -> Config:
     return Config(
-        CLIENT_ID=os.environ["DERIBIT_CLIENT_ID"],
-        CLIENT_SECRET=os.environ["DERIBIT_CLIENT_SECRET"],
-        TESTNET=os.environ.get("DERIBIT_TESTNET", "true").lower() == "true",
-        SYMBOL=os.environ.get("SYMBOL", "BTC_USDC-PERPETUAL"),
+        CDP_KEY_NAME=os.environ["CDP_KEY_NAME"],
+        CDP_PRIVATE_KEY=os.environ["CDP_PRIVATE_KEY"].replace("\\n", "\n"),
+        SYMBOL=os.environ.get("SYMBOL", "BTC-PERP-INTX"),
+        PAPER_BALANCE=float(os.environ.get("PAPER_BALANCE", "10000.0")),
         MAX_LEVERAGE=float(os.environ.get("MAX_LEVERAGE", "3.0")),
         LIQ_SAFETY_RATIO=float(os.environ.get("LIQ_SAFETY_RATIO", "0.30")),
         MAX_FUNDING_LONG=float(os.environ.get("MAX_FUNDING_LONG", "0.0001")),
