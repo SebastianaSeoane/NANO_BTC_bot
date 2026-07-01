@@ -37,12 +37,13 @@ class MarketDataEngine:
         )
         self._expected_change_id: int | None = None
         self._last_update_ts: float = 0.0
+        self._prev_candle_oi: float = 0.0
 
     def _apply_book(self, data: dict) -> None:
         snap = self.snapshot
         if data.get("type") == "snapshot":
-            snap.bids = [(p, s) for p, s in data["bids"]]
-            snap.asks = [(p, s) for p, s in data["asks"]]
+            snap.bids = sorted([(p, s) for p, s in data["bids"]], key=lambda x: -x[0])[:20]
+            snap.asks = sorted([(p, s) for p, s in data["asks"]], key=lambda x: x[0])[:20]
             self._expected_change_id = data.get("change_id")
         else:
             change_id = data.get("change_id")
@@ -99,7 +100,6 @@ class MarketDataEngine:
     def _apply_candle(self, data: dict) -> None:
         if data.get("status") != "closed":
             return
-        prev_oi = self.snapshot.open_interest
         candle = Candle(
             ts=data["tick"],
             open=data["open"],
@@ -109,7 +109,8 @@ class MarketDataEngine:
             volume=data["volume"],
         )
         self.snapshot.candles_3m.append(candle)
-        self.snapshot.open_interest_change = self.snapshot.open_interest - prev_oi
+        self.snapshot.open_interest_change = self.snapshot.open_interest - self._prev_candle_oi
+        self._prev_candle_oi = self.snapshot.open_interest
 
     def _apply_portfolio(self, data: dict) -> None:
         snap = self.snapshot
@@ -139,9 +140,10 @@ class MarketDataEngine:
         else:
             return False
 
-        self.snapshot.received_at = time.monotonic()
+        ts = time.monotonic()
+        self.snapshot.received_at = ts
         self.snapshot.is_stale = False
-        self._last_update_ts = time.monotonic()
+        self._last_update_ts = ts
         return True
 
     async def run(
