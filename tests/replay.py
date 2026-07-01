@@ -3,7 +3,7 @@
 
 Usage:
     # Analyse an existing JSONL log file
-    python tests/replay.py logs/deribit_bot_20260630.jsonl
+    python tests/replay.py logs/coinbase_bot_20260630.jsonl
 
     # Run self-contained synthetic demo (no live connection needed)
     python tests/replay.py

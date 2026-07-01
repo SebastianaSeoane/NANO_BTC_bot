@@ -7,7 +7,7 @@ from models import Signal, SizedSignal
 logger = logging.getLogger(__name__)
 
 
-class RiskEngine:
+class RiskManager:
     def __init__(self, config) -> None:
         self._config = config
 
@@ -87,3 +87,6 @@ class RiskEngine:
             notional_usd=notional_usd,
             leverage=leverage,
         )
+
+
+RiskEngine = RiskManager  # backward-compat alias

@@ -8,14 +8,16 @@ import time
 
 from config import load_config
 from execution import ExecutionEngine
-from feature_store import FeatureStore
-from gateway import ExchangeGateway
+from feature_store import FeatureEngine
+from gateway import CoinbaseGateway
 from market_data import MarketDataEngine
 from metrics import MetricsLogger
-from portfolio import PortfolioSupervisor
+from performance import PerformanceTracker
+from portfolio import PortfolioMonitor
 from research import ResearchEngine
-from risk import RiskEngine
+from risk import RiskManager
 from signal_engine import SignalEngine
+from trade_manager import TradeManager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,22 +26,13 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 CHANNELS = [
-    "book.{sym}.100ms",
-    "trades.{sym}.100ms",
-    "quote.{sym}",
-    "ticker.{sym}.100ms",
-    "perpetual.{sym}.100ms",
-    "chart.trades.{sym}.3",
-    "user.changes.{sym}.raw",
-    "user.portfolio.USDC",
+    "heartbeat",
+    "level2",
+    "market_trades",
+    "ticker",
+    "candles",
+    "user",
 ]
-
-
-async def _verify_contract_value(gateway: ExchangeGateway, symbol: str) -> float:
-    result = await gateway.send("public/get_instrument", {"instrument_name": symbol})
-    contract_size = result.get("contract_size", 1.0)
-    logger.info("Contract size for %s: %s USD", symbol, contract_size)
-    return float(contract_size)
 
 
 async def main() -> None:
@@ -48,8 +41,8 @@ async def main() -> None:
 
     # ── Queues ────────────────────────────────────────────────────────────────
     metrics_queue: asyncio.Queue = asyncio.Queue()
-    market_queue: asyncio.Queue = asyncio.Queue()         # demux'd market data
-    user_changes_queue: asyncio.Queue = asyncio.Queue()   # demux'd fill events
+    market_queue: asyncio.Queue = asyncio.Queue()
+    trades_fill_queue: asyncio.Queue = asyncio.Queue()
     feature_queue: asyncio.Queue = asyncio.Queue(maxsize=10)
     research_queue: asyncio.Queue = asyncio.Queue(maxsize=10)
     signal_queue: asyncio.Queue = asyncio.Queue(maxsize=5)
@@ -57,58 +50,55 @@ async def main() -> None:
 
     # ── Components ────────────────────────────────────────────────────────────
     metrics_logger = MetricsLogger(config.LOG_DIR, config.LOG_RETAIN_DAYS)
-    gateway = ExchangeGateway(config, metrics_queue)
+    gateway = CoinbaseGateway(config, metrics_queue)
     market_data = MarketDataEngine()
-    feature_store = FeatureStore()
+    feature_engine = FeatureEngine()
     research_engine = ResearchEngine()
     signal_engine = SignalEngine(config)
-    risk_engine = RiskEngine(config)
-    supervisor = PortfolioSupervisor(config)
+    risk_manager = RiskManager(config)
+    performance_tracker = PerformanceTracker()
+    portfolio_monitor = PortfolioMonitor(config)
+    portfolio_monitor.set_performance_tracker(performance_tracker)
 
-    channels = [c.format(sym=config.SYMBOL) for c in CHANNELS]
+    market_data.set_equity_source(lambda: portfolio_monitor.equity)
+
+    execution_engine = ExecutionEngine(config, metrics_queue)
+    portfolio_monitor.set_execution_engine(execution_engine)
+
+    trade_manager = TradeManager(config, execution_engine, metrics_queue)
+    trade_manager.set_performance_tracker(performance_tracker)
+    execution_engine.set_trade_manager(trade_manager)
+
+    # ── Startup: fetch contract specs ─────────────────────────────────────────
+    gw_task = asyncio.create_task(gateway.run())
+    while not gateway.connected:
+        await asyncio.sleep(0.1)
+
+    product = await gateway.get_product()
+    contract_value = float(product.get("base_increment", "0.001"))
+    logger.info("Product %s: base_increment=%s", config.SYMBOL, contract_value)
+
+    await gateway.subscribe(CHANNELS)
 
     # ── Signal handlers ───────────────────────────────────────────────────────
     def _handle_shutdown(sig_num, frame):  # type: ignore[type-arg]
         logger.info("Received signal %s — requesting shutdown", sig_num)
-        supervisor.request_shutdown()
+        portfolio_monitor.request_shutdown()
 
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
-    # ── Start gateway & wait for initial connection ───────────────────────────
-    gw = asyncio.create_task(gateway.run())
-    while not gateway.connected:
-        await asyncio.sleep(0.1)
-
-    contract_value = await _verify_contract_value(gateway, config.SYMBOL)
-    await gateway.subscribe(channels)
-
-    # ExecutionEngine requires contract_value, so created after instrument lookup
-    exec_engine = ExecutionEngine(
-        config, gateway, metrics_queue, signal_engine, contract_value, supervisor,
-    )
-
-    # Shared mutable slot: updated by feature_task, read by trail_task
     _last_atr: list[float] = [200.0]
 
-    # ── Pipeline task coroutines ──────────────────────────────────────────────
+    # ── Pipeline tasks ────────────────────────────────────────────────────────
 
     async def demux_task() -> None:
-        """Route gateway.raw_queue → market_queue | user_changes_queue.
-
-        All Deribit subscription messages arrive on gateway.raw_queue.
-        user.changes events carry fill data for the execution engine;
-        everything else feeds the market-data pipeline.
-        """
         while True:
-            params = await gateway.raw_queue.get()
-            channel = params.get("channel", "")
-            if channel.startswith("user.changes."):
-                data = params.get("data", {})
-                for order in data.get("orders", []):
-                    await user_changes_queue.put({"order": order})
-            else:
-                await market_queue.put(params)
+            msg = await gateway.raw_queue.get()
+            channel = msg.get("channel", "")
+            await market_queue.put(msg)
+            if channel == "market_trades":
+                await trades_fill_queue.put(msg)
             gateway.raw_queue.task_done()
 
     async def market_data_task() -> None:
@@ -117,7 +107,7 @@ async def main() -> None:
     async def feature_task() -> None:
         while True:
             snapshot = await feature_queue.get()
-            features = feature_store.compute(snapshot)
+            features = feature_engine.compute(snapshot)
             feature_queue.task_done()
             if features is not None:
                 _last_atr[0] = features.atr_14
@@ -136,52 +126,52 @@ async def main() -> None:
             signal_queue.task_done()
             sig = signal_engine.evaluate(
                 result,
-                open_position=supervisor.open_position,
+                open_position=trade_manager.open_position,
                 snapshot=market_data.snapshot,
             )
             if sig is not None:
-                sized = risk_engine.size(
+                sized = risk_manager.size(
                     sig,
                     mark_price=market_data.snapshot.mark_price,
-                    margin_available=(
-                        market_data.snapshot.equity - market_data.snapshot.margin_used
-                    ),
+                    margin_available=portfolio_monitor.equity,
                     contract_value=contract_value,
-                    supervisor=supervisor,
+                    supervisor=portfolio_monitor,
                 )
                 if sized is not None:
                     await sized_queue.put(sized)
                     await metrics_queue.put({
-                        "event": "signal_generated",
-                        "ts": time.time(),
-                        "direction": sig.direction,
-                        "score": sig.score,
+                        "event": "signal_generated", "ts": time.time(),
+                        "direction": sig.direction, "score": sig.score,
                         "regime": sig.regime.label,
-                        "contracts": sized.contracts,
                     })
                 else:
-                    await metrics_queue.put({
-                        "event": "signal_rejected_by_risk",
-                        "ts": time.time(),
-                    })
+                    await metrics_queue.put({"event": "signal_rejected_by_risk", "ts": time.time()})
             else:
                 await metrics_queue.put({"event": "signal_rejected", "ts": time.time()})
 
     async def exec_task() -> None:
-        await exec_engine.run(sized_queue, user_changes_queue)
+        await execution_engine.run(sized_queue, trades_fill_queue)
 
     async def trail_task() -> None:
-        """Ratchet trailing stop on open positions every 10 s."""
         while True:
             await asyncio.sleep(10.0)
             snap = market_data.snapshot
             if snap.mark_price > 0.0:
-                await exec_engine.update_trail(snap.mark_price, _last_atr[0])
+                await trade_manager.update_trail(snap.mark_price, _last_atr[0])
+
+    async def perf_task() -> None:
+        while True:
+            await asyncio.sleep(300.0)
+            await metrics_queue.put({
+                "event": "performance_snapshot",
+                "ts": time.time(),
+                **performance_tracker.summary(),
+            })
 
     async def metrics_task() -> None:
         await metrics_logger.run(metrics_queue)
 
-    # ── Launch all tasks ──────────────────────────────────────────────────────
+    # ── Launch ────────────────────────────────────────────────────────────────
     tasks = [
         asyncio.create_task(demux_task()),
         asyncio.create_task(market_data_task()),
@@ -190,20 +180,21 @@ async def main() -> None:
         asyncio.create_task(signal_task()),
         asyncio.create_task(exec_task()),
         asyncio.create_task(trail_task()),
-        asyncio.create_task(supervisor.run(
-            lambda: market_data.snapshot, gateway, exec_engine, metrics_queue,
+        asyncio.create_task(perf_task()),
+        asyncio.create_task(portfolio_monitor.run(
+            lambda: market_data.snapshot, gateway, execution_engine, metrics_queue,
         )),
         asyncio.create_task(metrics_task()),
     ]
 
     try:
-        await asyncio.gather(*tasks, gw)
+        await asyncio.gather(*tasks, gw_task)
     except (SystemExit, Exception) as exc:
         logger.info("Pipeline terminated: %s", exc)
     finally:
-        for t in [*tasks, gw]:
+        for t in [*tasks, gw_task]:
             t.cancel()
-        await asyncio.gather(*tasks, gw, return_exceptions=True)
+        await asyncio.gather(*tasks, gw_task, return_exceptions=True)
         sys.exit(0)
 
 
