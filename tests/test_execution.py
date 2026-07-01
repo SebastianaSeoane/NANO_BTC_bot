@@ -1,6 +1,7 @@
 import asyncio, pytest, time
 from unittest.mock import MagicMock, AsyncMock
 from models import PaperOrder, Trade
+from execution import ExecutionEngine
 
 
 def _config():
@@ -13,7 +14,6 @@ def _config():
 
 
 def test_place_limit_creates_paper_order():
-    from execution import ExecutionEngine
     eng = ExecutionEngine(_config(), asyncio.Queue())
     order_id = asyncio.run(
         eng.place_limit("long", 50000.0, 1, reduce_only=False, post_only=True)
@@ -24,7 +24,6 @@ def test_place_limit_creates_paper_order():
 
 
 def test_cancel_sets_cancelled():
-    from execution import ExecutionEngine
     eng = ExecutionEngine(_config(), asyncio.Queue())
     oid = asyncio.run(
         eng.place_limit("long", 50000.0, 1, reduce_only=False, post_only=True)
@@ -34,8 +33,6 @@ def test_cancel_sets_cancelled():
 
 
 def test_maker_buy_fills_when_trade_at_or_below_limit():
-    from execution import ExecutionEngine
-    from models import Trade
     eng = ExecutionEngine(_config(), asyncio.Queue())
     oid = asyncio.run(
         eng.place_limit("long", 50000.0, 1, reduce_only=False, post_only=True)
@@ -47,8 +44,6 @@ def test_maker_buy_fills_when_trade_at_or_below_limit():
 
 
 def test_maker_sell_fills_when_trade_at_or_above_limit():
-    from execution import ExecutionEngine
-    from models import Trade
     eng = ExecutionEngine(_config(), asyncio.Queue())
     oid = asyncio.run(
         eng.place_limit("short", 50000.0, 1, reduce_only=True, post_only=True)
@@ -59,8 +54,6 @@ def test_maker_sell_fills_when_trade_at_or_above_limit():
 
 
 def test_buy_does_not_fill_when_trade_above_limit():
-    from execution import ExecutionEngine
-    from models import Trade
     eng = ExecutionEngine(_config(), asyncio.Queue())
     oid = asyncio.run(
         eng.place_limit("long", 50000.0, 1, reduce_only=False, post_only=True)
@@ -71,7 +64,6 @@ def test_buy_does_not_fill_when_trade_above_limit():
 
 
 def test_cancel_all_cancels_open_orders():
-    from execution import ExecutionEngine
     eng = ExecutionEngine(_config(), asyncio.Queue())
 
     async def _run():

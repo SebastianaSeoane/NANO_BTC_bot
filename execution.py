@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class ExecutionEngine:
-    def __init__(self, config, metrics_queue: asyncio.Queue) -> None:
+    def __init__(self, config: "Config", metrics_queue: asyncio.Queue[dict]) -> None:
         self._config = config
         self._metrics = metrics_queue
         self._trade_manager = None
@@ -19,7 +19,7 @@ class ExecutionEngine:
         self.open_position: Position | None = None
         self.paper_orders: dict[str, PaperOrder] = {}
 
-    def set_trade_manager(self, tm) -> None:
+    def set_trade_manager(self, tm: object) -> None:
         self._trade_manager = tm
 
     async def place_limit(
@@ -111,6 +111,7 @@ class ExecutionEngine:
                     sized.signal.direction, cross_price, sized.contracts,
                     reduce_only=False, post_only=False,
                 )
+                entry_price = cross_price
                 t0 = time.monotonic()
 
         await self.cancel(order_id)
@@ -119,8 +120,8 @@ class ExecutionEngine:
 
     async def run(
         self,
-        sized_signal_queue: asyncio.Queue,
-        trades_fill_queue: asyncio.Queue,
+        sized_signal_queue: asyncio.Queue[object],
+        trades_fill_queue: asyncio.Queue[dict],
     ) -> None:
         async def _fill_loop() -> None:
             while True:
