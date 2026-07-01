@@ -170,3 +170,4 @@ class TradeStats:
     duration_s: float
     fsm_exit_state: int
     ts: float
+    is_maker: bool = True
