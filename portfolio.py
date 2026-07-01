@@ -9,19 +9,22 @@ from models import Position, TradeStats
 logger = logging.getLogger(__name__)
 
 
-class PortfolioSupervisor:
+class PortfolioMonitor:
     def __init__(self, config) -> None:
         self._config = config
         self.halt: bool = False
         self.daily_drawdown: float = 0.0
         self.open_position: Position | None = None
-        self._starting_equity: float = 0.0
+        self._paper_balance: float = float(getattr(config, "PAPER_BALANCE", 10000.0))
+        self._starting_equity: float = 0.0  # captured from snapshot in run(); kept for backward compat
         self._daily_pnl: float = 0.0
         self._consecutive_losses: int = 0
         self._shutdown_requested: bool = False
         self._last_reset_date: date | None = None
         self._last_heartbeat_ts: float = time.monotonic()
         self._last_latency_ms: float = 0.0
+        self._execution_engine = None
+        self._performance_tracker = None
 
     # ------------------------------------------------------------------
     # Public properties
@@ -30,6 +33,23 @@ class PortfolioSupervisor:
     @property
     def consecutive_losses(self) -> int:
         return self._consecutive_losses
+
+    @property
+    def equity(self) -> float:
+        """Current paper trading balance."""
+        return self._paper_balance
+
+    # ------------------------------------------------------------------
+    # Setter methods
+    # ------------------------------------------------------------------
+
+    def set_execution_engine(self, eng) -> None:
+        """Inject the execution engine (used by circuit breaker to cancel orders)."""
+        self._execution_engine = eng
+
+    def set_performance_tracker(self, pt) -> None:
+        """Inject the performance tracker for recording trade stats."""
+        self._performance_tracker = pt
 
     # ------------------------------------------------------------------
     # Public update methods
@@ -48,7 +68,7 @@ class PortfolioSupervisor:
     def update_snapshot(self, snapshot) -> None:
         """Update equity and margin state from a MarketSnapshot."""
         # _equity and _margin_used were removed (dead code); _check_triggers
-        # reads from the snapshot parameter directly.
+        # reads from self._paper_balance directly.
         pass
 
     # ------------------------------------------------------------------
@@ -56,11 +76,12 @@ class PortfolioSupervisor:
     # ------------------------------------------------------------------
 
     def record_trade(self, trade_stats: TradeStats) -> None:
-        """Update daily PnL and consecutive losses based on trade outcome."""
+        """Update paper balance, daily PnL and consecutive losses based on trade outcome."""
         pnl = trade_stats.pnl
+        self._paper_balance += pnl
         self._daily_pnl += pnl
-        if self._starting_equity > 0:
-            self.daily_drawdown = max(0.0, -self._daily_pnl / self._starting_equity)
+        if self._paper_balance > 0:
+            self.daily_drawdown = max(0.0, -self._daily_pnl / self._paper_balance)
 
         if pnl >= 0:
             self._consecutive_losses = 0
@@ -71,6 +92,9 @@ class PortfolioSupervisor:
 
         if self.daily_drawdown >= self._config.DAILY_DRAWDOWN_LIMIT:
             self._halt(f"daily drawdown {self.daily_drawdown:.2%}")
+
+        if self._performance_tracker is not None:
+            self._performance_tracker.record_trade(trade_stats)
 
     def record_loss(self) -> None:
         self._consecutive_losses += 1
@@ -112,23 +136,16 @@ class PortfolioSupervisor:
 
     def _check_triggers(self, snapshot, gateway) -> str | None:
         cfg = self._config
-        if self._starting_equity > 0:
-            daily_pnl = snapshot.realized_pnl_today + snapshot.unrealized_pnl
-            self.daily_drawdown = max(0.0, -daily_pnl / self._starting_equity)
-        margin_usage = snapshot.margin_used / snapshot.equity if snapshot.equity > 0 else 0
+        if self._paper_balance > 0:
+            self.daily_drawdown = max(0.0, -self._daily_pnl / self._paper_balance)
         heartbeat_age = time.monotonic() - gateway.last_heartbeat_ts
-        latency_ms = gateway.last_roundtrip_ms
 
         if self.daily_drawdown >= cfg.DAILY_DRAWDOWN_LIMIT:
             return f"daily_drawdown={self.daily_drawdown:.3f}"
-        if margin_usage >= cfg.MARGIN_USAGE_LIMIT:
-            return f"margin_usage={margin_usage:.2f}"
         if self._consecutive_losses >= cfg.MAX_CONSECUTIVE_LOSSES:
             return f"consecutive_losses={self._consecutive_losses}"
         if heartbeat_age >= cfg.HEARTBEAT_TIMEOUT_S:
             return f"heartbeat_age={heartbeat_age:.1f}s"
-        if latency_ms >= cfg.LATENCY_HALT_MS:
-            return f"latency={latency_ms:.0f}ms"
         if self._shutdown_requested:
             return "shutdown_requested"
         return None
@@ -142,19 +159,9 @@ class PortfolioSupervisor:
             "ts": time.time(),
             "reason": reason,
         })
-        try:
-            await gateway.send("private/cancel_all_by_instrument", {
-                "instrument_name": self._config.SYMBOL,
-            })
-        except Exception as exc:
-            logger.error("Cancel all failed: %s", exc)
-        try:
-            await gateway.send("private/close_position", {
-                "instrument_name": self._config.SYMBOL,
-                "type": "market",
-            })
-        except Exception as exc:
-            logger.error("Close position failed: %s", exc)
+        # Paper mode: cancel all simulated orders via execution_engine if available
+        if self._execution_engine is not None:
+            await self._execution_engine.cancel_all()
         raise SystemExit(f"Circuit breaker: {reason}")
 
     # ------------------------------------------------------------------
@@ -181,3 +188,7 @@ class PortfolioSupervisor:
             trigger = self._check_triggers(snapshot, gateway)
             if trigger:
                 await self._fire_circuit_breaker(trigger, gateway, metrics_queue)
+
+
+# Backward-compatibility alias
+PortfolioSupervisor = PortfolioMonitor

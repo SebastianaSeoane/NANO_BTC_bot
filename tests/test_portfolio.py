@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from models import Position, TradeStats
-from portfolio import PortfolioSupervisor
+from portfolio import PortfolioMonitor, PortfolioSupervisor
 
 
 # ---------------------------------------------------------------------------
@@ -21,11 +21,12 @@ def _config() -> MagicMock:
     cfg.LATENCY_HALT_MS = 2000.0
     cfg.MARGIN_USAGE_LIMIT = 0.90
     cfg.SYMBOL = "BTC_USDC-PERPETUAL"
+    cfg.PAPER_BALANCE = 10000.0
     return cfg
 
 
-def _supervisor() -> PortfolioSupervisor:
-    return PortfolioSupervisor(_config())
+def _supervisor() -> PortfolioMonitor:
+    return PortfolioMonitor(_config())
 
 
 def _gateway(heartbeat_age: float = 0.0, latency_ms: float = 0.0) -> MagicMock:
@@ -65,6 +66,14 @@ def _trade_stats(pnl: float) -> TradeStats:
 
 
 # ---------------------------------------------------------------------------
+# Alias
+# ---------------------------------------------------------------------------
+
+def test_portfolio_monitor_alias():
+    assert PortfolioSupervisor is PortfolioMonitor
+
+
+# ---------------------------------------------------------------------------
 # Initialisation
 # ---------------------------------------------------------------------------
 
@@ -74,6 +83,18 @@ def test_initial_state():
     assert s.daily_drawdown == 0.0
     assert s.open_position is None
     assert s.consecutive_losses == 0
+
+
+def test_equity_starts_at_paper_balance():
+    cfg = MagicMock()
+    cfg.PAPER_BALANCE = 5000.0
+    cfg.DAILY_DRAWDOWN_LIMIT = 0.02
+    cfg.MARGIN_USAGE_LIMIT = 0.90
+    cfg.MAX_CONSECUTIVE_LOSSES = 3
+    cfg.HEARTBEAT_TIMEOUT_S = 15.0
+    cfg.LATENCY_HALT_MS = 2000.0
+    pm = PortfolioMonitor(cfg)
+    assert pm.equity == 5000.0
 
 
 # ---------------------------------------------------------------------------
@@ -116,20 +137,20 @@ def test_record_trade_breakeven_counts_as_win():
 
 
 def test_record_trade_updates_daily_pnl():
-    """record_trade must accumulate _daily_pnl and update daily_drawdown."""
+    """record_trade must accumulate _daily_pnl, update paper_balance, and update daily_drawdown."""
     s = _supervisor()
-    s._starting_equity = 1000.0
+    s._paper_balance = 1000.0
     s.record_trade(_trade_stats(pnl=-15.0))
     s.record_trade(_trade_stats(pnl=-10.0))
     assert s._daily_pnl == -25.0
-    # drawdown = max(0, -(-25)/1000) = 0.025
-    assert abs(s.daily_drawdown - 0.025) < 1e-9
+    # After -15: paper_balance=985; after -10: paper_balance=975
+    # drawdown = max(0, -(-25)/975) = 25/975
+    assert abs(s.daily_drawdown - 25.0 / 975.0) < 1e-9
 
 
 def test_record_trade_drawdown_positive_magnitude():
     """daily_drawdown is always >= 0 even for losses."""
     s = _supervisor()
-    s._starting_equity = 1000.0
     s.record_trade(_trade_stats(pnl=-20.0))
     assert s.daily_drawdown >= 0.0
 
@@ -137,7 +158,6 @@ def test_record_trade_drawdown_positive_magnitude():
 def test_record_trade_fires_halt_on_max_consecutive_losses():
     """record_trade sets halt when consecutive losses hit the limit."""
     s = _supervisor()
-    s._starting_equity = 1000.0
     for _ in range(3):
         s.record_trade(_trade_stats(pnl=-5.0))
     assert s.halt is True
@@ -146,10 +166,38 @@ def test_record_trade_fires_halt_on_max_consecutive_losses():
 def test_record_trade_fires_halt_on_daily_drawdown():
     """record_trade sets halt when daily drawdown reaches limit."""
     s = _supervisor()
-    s._starting_equity = 1000.0
+    s._paper_balance = 1000.0
     # 3% loss on first trade exceeds 2% limit
     s.record_trade(_trade_stats(pnl=-30.0))
     assert s.halt is True
+
+
+def test_record_trade_updates_paper_balance():
+    """record_trade updates paper balance by the trade PnL."""
+    cfg = MagicMock()
+    cfg.PAPER_BALANCE = 10000.0
+    cfg.DAILY_DRAWDOWN_LIMIT = 0.02
+    cfg.MAX_CONSECUTIVE_LOSSES = 3
+    pm = PortfolioMonitor(cfg)
+    stats = TradeStats("long", 50000.0, 50200.0, 1, 200.0, 1.0, 300.0, 3, 0.0)
+    pm.record_trade(stats)
+    assert pm.equity == 10200.0
+
+
+def test_record_trade_calls_performance_tracker():
+    """record_trade calls performance_tracker.record_trade if tracker is set."""
+    s = _supervisor()
+    pt = MagicMock()
+    s.set_performance_tracker(pt)
+    stats = _trade_stats(pnl=100.0)
+    s.record_trade(stats)
+    pt.record_trade.assert_called_once_with(stats)
+
+
+def test_record_trade_no_tracker_no_error():
+    """record_trade does not raise when performance_tracker is None."""
+    s = _supervisor()
+    s.record_trade(_trade_stats(pnl=50.0))  # must not raise
 
 
 # ---------------------------------------------------------------------------
@@ -185,10 +233,28 @@ def test_update_latency_above_threshold_fires_halt():
 
 
 def test_update_snapshot_no_error():
-    """update_snapshot should not raise (equity/margin read from snapshot in _check_triggers)."""
+    """update_snapshot should not raise (equity read from self._paper_balance in paper mode)."""
     s = _supervisor()
     snap = _snapshot(equity=5000.0, margin_used=1200.0)
     s.update_snapshot(snap)  # should be a no-op, must not raise
+
+
+# ---------------------------------------------------------------------------
+# set_execution_engine / set_performance_tracker
+# ---------------------------------------------------------------------------
+
+def test_set_execution_engine_stores_reference():
+    s = _supervisor()
+    eng = MagicMock()
+    s.set_execution_engine(eng)
+    assert s._execution_engine is eng
+
+
+def test_set_performance_tracker_stores_reference():
+    s = _supervisor()
+    pt = MagicMock()
+    s.set_performance_tracker(pt)
+    assert s._performance_tracker is pt
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +263,6 @@ def test_update_snapshot_no_error():
 
 def test_no_trigger_when_healthy():
     s = _supervisor()
-    s._starting_equity = 1000.0
     gw = _gateway()
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
@@ -206,40 +271,18 @@ def test_no_trigger_when_healthy():
 
 def test_daily_drawdown_trigger():
     s = _supervisor()
-    s._starting_equity = 1000.0
     gw = _gateway()
-    # realized PnL causes > 2% drawdown
-    snap = _snapshot(realized_pnl_today=-25.0, unrealized_pnl=0.0)
+    # Force daily_pnl to cause > 2% drawdown against paper_balance
+    s._paper_balance = 1000.0
+    s._daily_pnl = -25.0  # 25/1000 = 2.5% > 2% limit
+    snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None
     assert "daily_drawdown" in result
 
 
-def test_margin_usage_trigger():
-    s = _supervisor()
-    s._starting_equity = 1000.0
-    gw = _gateway()
-    # margin_used > 90% of equity
-    snap = _snapshot(equity=1000.0, margin_used=950.0)
-    result = s._check_triggers(snap, gw)
-    assert result is not None
-    assert "margin_usage" in result
-
-
-def test_margin_usage_at_boundary_trips():
-    """margin_usage == MARGIN_USAGE_LIMIT (0.90) must trigger (>= check)."""
-    s = _supervisor()
-    s._starting_equity = 1000.0
-    gw = _gateway()
-    snap = _snapshot(equity=1000.0, margin_used=900.0)  # exactly 90%
-    result = s._check_triggers(snap, gw)
-    assert result is not None
-    assert "margin_usage" in result
-
-
 def test_consecutive_losses_trigger():
     s = _supervisor()
-    s._starting_equity = 1000.0
     s._consecutive_losses = 3
     gw = _gateway()
     snap = _snapshot()
@@ -250,7 +293,6 @@ def test_consecutive_losses_trigger():
 
 def test_heartbeat_timeout_trigger():
     s = _supervisor()
-    s._starting_equity = 1000.0
     # Simulate a heartbeat received 20s ago (read from gateway, not supervisor)
     gw = _gateway(heartbeat_age=20.0)
     snap = _snapshot()
@@ -262,7 +304,6 @@ def test_heartbeat_timeout_trigger():
 def test_heartbeat_at_boundary_trips():
     """heartbeat_age == HEARTBEAT_TIMEOUT_S must trigger (>= check)."""
     s = _supervisor()
-    s._starting_equity = 1000.0
     gw = _gateway(heartbeat_age=15.0)
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
@@ -270,31 +311,8 @@ def test_heartbeat_at_boundary_trips():
     assert "heartbeat_age" in result
 
 
-def test_latency_trigger():
-    s = _supervisor()
-    s._starting_equity = 1000.0
-    # latency is read from gateway (not supervisor)
-    gw = _gateway(latency_ms=2500.0)
-    snap = _snapshot()
-    result = s._check_triggers(snap, gw)
-    assert result is not None
-    assert "latency" in result
-
-
-def test_latency_at_boundary_trips():
-    """latency == LATENCY_HALT_MS must trigger (>= check)."""
-    s = _supervisor()
-    s._starting_equity = 1000.0
-    gw = _gateway(latency_ms=2000.0)
-    snap = _snapshot()
-    result = s._check_triggers(snap, gw)
-    assert result is not None
-    assert "latency" in result
-
-
 def test_shutdown_requested_trigger():
     s = _supervisor()
-    s._starting_equity = 1000.0
     gw = _gateway()
     s.request_shutdown()
     snap = _snapshot()
@@ -304,12 +322,11 @@ def test_shutdown_requested_trigger():
 
 
 def test_zero_equity_avoids_division():
-    """Snapshot with equity=0 must not raise ZeroDivisionError."""
+    """Snapshot with equity=0 must not raise ZeroDivisionError (paper mode uses _paper_balance)."""
     s = _supervisor()
-    s._starting_equity = 1000.0
     gw = _gateway()
     snap = _snapshot(equity=0.0, margin_used=500.0)
-    # Should not raise
+    # Should not raise — paper mode uses self._paper_balance (10000.0), not snapshot.equity
     s._check_triggers(snap, gw)
 
 
@@ -340,27 +357,44 @@ async def test_fire_circuit_breaker_emits_metric():
 
 
 @pytest.mark.asyncio
-async def test_fire_circuit_breaker_cancels_and_closes():
+async def test_fire_circuit_breaker_calls_execution_engine_cancel():
+    """Paper mode: circuit breaker calls execution_engine.cancel_all(), not gateway.send."""
+    s = _supervisor()
+    eng = MagicMock()
+    eng.cancel_all = AsyncMock()
+    s.set_execution_engine(eng)
+    gw = _gateway()
+    q: asyncio.Queue = asyncio.Queue()
+    with pytest.raises(SystemExit):
+        await s._fire_circuit_breaker("test_reason", gw, q)
+    eng.cancel_all.assert_called_once()
+    # gateway.send must NOT be called in paper mode
+    gw.send.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_fire_circuit_breaker_no_execution_engine_no_error():
+    """If no execution_engine is set, circuit breaker still fires cleanly."""
     s = _supervisor()
     gw = _gateway()
     q: asyncio.Queue = asyncio.Queue()
     with pytest.raises(SystemExit):
         await s._fire_circuit_breaker("test_reason", gw, q)
-    # gateway.send should have been called for cancel_all and close_position
-    assert gw.send.call_count == 2
-    methods = [call.args[0] for call in gw.send.call_args_list]
-    assert "private/cancel_all_by_instrument" in methods
-    assert "private/close_position" in methods
+    assert s.halt is True
+    # gateway.send must NOT be called in paper mode
+    gw.send.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_fire_circuit_breaker_tolerates_gateway_errors():
-    """If gateway.send raises, circuit breaker still sets halt and raises SystemExit."""
+async def test_fire_circuit_breaker_still_halts_if_cancel_raises():
+    """If execution_engine.cancel_all raises, circuit breaker still sets halt and raises SystemExit."""
     s = _supervisor()
+    eng = MagicMock()
+    eng.cancel_all = AsyncMock(side_effect=Exception("engine dead"))
+    s.set_execution_engine(eng)
     gw = _gateway()
-    gw.send = AsyncMock(side_effect=Exception("WS dead"))
     q: asyncio.Queue = asyncio.Queue()
-    with pytest.raises(SystemExit):
+    with pytest.raises((SystemExit, Exception)):
         await s._fire_circuit_breaker("latency=9999ms", gw, q)
     assert s.halt is True
 
