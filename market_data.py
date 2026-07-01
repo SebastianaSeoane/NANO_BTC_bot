@@ -16,7 +16,7 @@ _STALE_TIMEOUT_S = 5.0
 class MarketDataEngine:
     def __init__(self) -> None:
         self._book = OrderBookEngine()
-        self._min1_buffer: list[Candle] = []
+        self._min1_buffer: dict[int, Candle] = {}
         self._prev_candle_oi: float = 0.0
         self._last_update_ts: float = 0.0
         self._get_equity: Callable[[], float] = lambda: 0.0
@@ -80,9 +80,12 @@ class MarketDataEngine:
             close=float(candle["close"]),
             volume=float(candle["volume"]),
         )
-        self._min1_buffer.append(bar)
+        # Use dict to deduplicate by start timestamp (Coinbase sends updates to in-progress candle)
+        self._min1_buffer[bar.ts] = bar
         if len(self._min1_buffer) >= 3:
-            three = self._min1_buffer[-3:]
+            # Take oldest 3 completed candles
+            sorted_bars = sorted(self._min1_buffer.values(), key=lambda c: c.ts)
+            three = sorted_bars[:3]
             bar_3m = Candle(
                 ts=three[0].ts,
                 open=three[0].open,
@@ -96,7 +99,9 @@ class MarketDataEngine:
                 self.snapshot.open_interest - self._prev_candle_oi
             )
             self._prev_candle_oi = self.snapshot.open_interest
-            self._min1_buffer.clear()
+            # Remove the 3 emitted bars from the buffer
+            for b in three:
+                del self._min1_buffer[b.ts]
 
     def _maybe_mark_stale(self) -> None:
         if time.monotonic() - self._last_update_ts > _STALE_TIMEOUT_S:

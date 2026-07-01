@@ -51,9 +51,7 @@ class CoinbaseGateway:
             "type": "subscribe",
             "product_ids": [self._config.SYMBOL],
             "channel": channel,
-            "api_key": self._config.CDP_KEY_NAME,
-            "timestamp": str(int(time.time())),
-            "signature": self._build_jwt(),
+            "jwt": self._build_jwt(),
         }
         if channel == "candles":
             msg["granularity"] = "ONE_MINUTE"
@@ -110,5 +108,5 @@ class CoinbaseGateway:
                 attempt += 1
 
 
-# Alias so that main.py (not yet migrated) can still import ExchangeGateway
+# Backward-compat alias for tests
 ExchangeGateway = CoinbaseGateway

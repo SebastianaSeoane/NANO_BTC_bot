@@ -63,6 +63,25 @@ def test_buy_does_not_fill_when_trade_above_limit():
     assert not filled
 
 
+def test_stop_loss_short_fills_when_price_falls_to_stop():
+    eng = ExecutionEngine(_config(), asyncio.Queue())
+    # Long position stop: direction="short", reduce_only=True, post_only=False
+    oid = asyncio.run(eng.place_limit("short", 99700.0, 1, reduce_only=True, post_only=False))
+    # Trade at 99700 (price fell to stop) should fill
+    trades = [Trade(price=99700.0, size=0.1, direction="sell", ts=1)]
+    filled = eng.check_fills(trades)
+    assert (oid, 99700.0) in filled
+
+
+def test_stop_loss_does_not_fill_when_price_above_stop():
+    eng = ExecutionEngine(_config(), asyncio.Queue())
+    # Long position stop at 99700: should NOT fill when price is 100000
+    oid = asyncio.run(eng.place_limit("short", 99700.0, 1, reduce_only=True, post_only=False))
+    trades = [Trade(price=100000.0, size=0.1, direction="buy", ts=1)]
+    filled = eng.check_fills(trades)
+    assert not filled
+
+
 def test_cancel_all_cancels_open_orders():
     eng = ExecutionEngine(_config(), asyncio.Queue())
 

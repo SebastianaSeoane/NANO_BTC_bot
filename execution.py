@@ -59,13 +59,15 @@ class ExecutionEngine:
         for order_id, order in list(self.paper_orders.items()):
             if order.status != "open":
                 continue
+            is_stop = order.reduce_only and not order.post_only
             for trade in trades:
-                if order.direction == "long" and trade.price <= order.price:
-                    order.status = "filled"
-                    order.fill_price = order.price
-                    filled.append((order_id, order.price))
-                    break
-                elif order.direction == "short" and trade.price >= order.price:
+                if order.direction == "long":
+                    # long: fill when price reaches or goes below limit (stop = short dir, so inverted)
+                    should_fill = trade.price >= order.price if is_stop else trade.price <= order.price
+                else:
+                    # short: fill when price reaches or goes above limit (stop = long dir, so inverted)
+                    should_fill = trade.price <= order.price if is_stop else trade.price >= order.price
+                if should_fill:
                     order.status = "filled"
                     order.fill_price = order.price
                     filled.append((order_id, order.price))

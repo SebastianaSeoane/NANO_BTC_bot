@@ -52,9 +52,9 @@ def test_subscribe_message_format():
     assert msg["type"] == "subscribe"
     assert msg["channel"] == "level2"
     assert msg["product_ids"] == ["BTC-PERP-INTX"]
-    assert "api_key" in msg
-    assert "signature" in msg
-    assert "timestamp" in msg
+    assert "jwt" in msg
+    assert isinstance(msg["jwt"], str)
+    assert len(msg["jwt"]) > 50
 
 
 def test_subscribe_candles_includes_granularity():

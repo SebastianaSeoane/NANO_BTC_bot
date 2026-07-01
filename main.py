@@ -66,7 +66,7 @@ async def main() -> None:
     portfolio_monitor.set_execution_engine(execution_engine)
 
     trade_manager = TradeManager(config, execution_engine, metrics_queue)
-    trade_manager.set_performance_tracker(performance_tracker)
+    trade_manager.set_performance_tracker(portfolio_monitor)
     execution_engine.set_trade_manager(trade_manager)
 
     # ── Startup: fetch contract specs ─────────────────────────────────────────
@@ -75,8 +75,9 @@ async def main() -> None:
         await asyncio.sleep(0.1)
 
     product = await gateway.get_product()
-    contract_value = float(product.get("base_increment", "0.001"))
-    logger.info("Product %s: base_increment=%s", config.SYMBOL, contract_value)
+    # BTC-PERP-INTX: contract value = 1.0 USD per contract (perpetual futures)
+    contract_value = 1.0
+    logger.info("Product %s: contract_value=%s", config.SYMBOL, contract_value)
 
     await gateway.subscribe(CHANNELS)
 
