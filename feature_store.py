@@ -82,12 +82,7 @@ class FeatureStore:
         aggressive_sell_pct = 1.0 - aggressive_buy_pct
         delta_vol = buyer_vol - seller_vol
 
-        # raw_ofi: signed trade-flow imbalance (buy vol minus sell vol).
-        # Positive → net buying pressure; negative → net selling pressure.
-        # The canonical OFI fixture has symmetric resting book sizes on both
-        # sides, so we root raw_ofi in aggressive trade flow rather than
-        # resting depth, which would yield zero on a balanced book.
-        raw_ofi = buyer_vol - seller_vol
+        raw_ofi = bid_vol - ask_vol  # top-5 book imbalance
 
         # ── Bollinger Bands ──────────────────────────────────────────────────
         bb_upper, bb_mid, bb_lower = self._bollinger(candles)

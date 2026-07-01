@@ -14,7 +14,7 @@ def _make_snapshot(n_candles: int = 25, n_trades: int = 50) -> MarketSnapshot:
     for i in range(n_trades):
         direction = 'buy' if i % 3 != 0 else 'sell'
         trades.append(Trade(price=100_000.0, size=0.5, direction=direction, ts=i * 1000))
-    bids = [(100_000.0 - i * 10, 1.0 + i * 0.5) for i in range(20)]
+    bids = [(100_000.0 - i * 10, 2.0 + i * 0.5) for i in range(20)]  # top-5 bid sum=15 > ask sum=10
     asks = [(100_010.0 + i * 10, 1.0 + i * 0.5) for i in range(20)]
     return MarketSnapshot(
         timestamp=1_000_000.0,
