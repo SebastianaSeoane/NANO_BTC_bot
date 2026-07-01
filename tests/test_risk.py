@@ -44,9 +44,12 @@ def _supervisor(halt=False, drawdown=-0.005) -> MagicMock:
 
 
 def test_basic_sizing():
+    # With the corrected formula: raw_contracts = risk_dollars * mark_price / (stop_distance * cv)
+    # = 5.0 * 100_000 / (300 * 1.0) = 1666; capped by max_contracts=1500; notional=1500;
+    # required_margin=500; buffer=600 → margin_available must be >= 600.
     engine = RiskEngine(_config())
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=490.0, contract_value=1.0,
+                         margin_available=600.0, contract_value=1.0,
                          supervisor=_supervisor())
     assert result is not None
     assert result.contracts >= 1
@@ -56,7 +59,7 @@ def test_basic_sizing():
 def test_contracts_at_least_1():
     engine = RiskEngine(_config())
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=490.0, contract_value=1.0,
+                         margin_available=600.0, contract_value=1.0,
                          supervisor=_supervisor())
     assert result is not None
     assert result.contracts >= 1
@@ -65,7 +68,7 @@ def test_contracts_at_least_1():
 def test_halt_rejects():
     engine = RiskEngine(_config())
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=490.0, contract_value=1.0,
+                         margin_available=600.0, contract_value=1.0,
                          supervisor=_supervisor(halt=True))
     assert result is None
 
@@ -73,7 +76,7 @@ def test_halt_rejects():
 def test_stop_level_long():
     engine = RiskEngine(_config())
     r = engine.size(_signal("long"), mark_price=100_000.0,
-                    margin_available=490.0, contract_value=1.0,
+                    margin_available=600.0, contract_value=1.0,
                     supervisor=_supervisor())
     assert r is not None
     assert r.initial_stop < r.entry_price
@@ -84,7 +87,7 @@ def test_stop_level_long():
 def test_stop_level_short():
     engine = RiskEngine(_config())
     r = engine.size(_signal("short"), mark_price=100_000.0,
-                    margin_available=490.0, contract_value=1.0,
+                    margin_available=600.0, contract_value=1.0,
                     supervisor=_supervisor())
     assert r is not None
     assert r.initial_stop > r.entry_price
@@ -95,7 +98,7 @@ def test_stop_level_short():
 def test_leverage_within_limit():
     engine = RiskEngine(_config())
     r = engine.size(_signal(), mark_price=100_000.0,
-                    margin_available=490.0, contract_value=1.0,
+                    margin_available=600.0, contract_value=1.0,
                     supervisor=_supervisor())
     assert r is not None
     assert r.leverage <= 3.0

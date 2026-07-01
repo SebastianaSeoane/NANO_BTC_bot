@@ -41,7 +41,7 @@ class RiskEngine:
             logger.info("Risk rejected: zero stop distance")
             return None
 
-        raw_contracts = math.floor(risk_dollars / stop_distance)
+        raw_contracts = math.floor(risk_dollars * mark_price / (stop_distance * contract_value))
         max_contracts = math.floor((equity * cfg.MAX_LEVERAGE) / contract_value)
         contracts = max(1, min(raw_contracts, max_contracts))
 

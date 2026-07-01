@@ -388,17 +388,16 @@ async def test_on_fill_no_position_is_noop():
 # ---------------------------------------------------------------------------
 
 async def test_update_trail_tp1_hit_starts_trailing():
-    """update_trail must transition TP1_HIT → TRAILING on first call."""
+    """update_trail must transition TP1_HIT → TRAILING and ratchet stop on the same tick."""
     eng = _engine()
     pos = _open_position(fsm_state=TP1_HIT, stop=100_020.0)
     eng.open_position = pos
-    initial_stop = pos.stop
 
     await eng.update_trail(mark_price=100_500.0, atr=100.0)
 
     assert eng.open_position.fsm_state == TRAILING
-    # No trailing ratchet on the first tick (just the state transition)
-    assert eng.open_position.stop == initial_stop
+    # Ratchet fires on the first tick: candidate = 100_500 - (100 * 2) = 100_300 > 100_020
+    assert eng.open_position.stop == pytest.approx(100_300.0)
 
 
 # ---------------------------------------------------------------------------

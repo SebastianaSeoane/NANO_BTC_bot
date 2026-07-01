@@ -19,12 +19,13 @@ _FEE_BUFFER_PCT = 0.0002   # 0.02% breakeven buffer
 
 class ExecutionEngine:
     def __init__(self, config, gateway, metrics_queue: asyncio.Queue,
-                 signal_engine, contract_value: float) -> None:
+                 signal_engine, contract_value: float, supervisor=None) -> None:
         self._config = config
         self._gateway = gateway
         self._metrics = metrics_queue
         self._signal_engine = signal_engine
         self._contract_value = contract_value
+        self._supervisor = supervisor
 
         self.open_position: Position | None = None
         self._active_orders: dict[str, Order] = {}
@@ -265,11 +266,12 @@ class ExecutionEngine:
         if pos is None:
             return
 
-        # Fix 1: TP1_HIT → TRAILING on first update_trail call after TP1
+        # TP1_HIT → TRAILING: transition state then fall through so the
+        # ratchet runs on this same tick (first trail tick is not a no-op).
         if pos.fsm_state == TP1_HIT:
             pos.fsm_state = TRAILING
             await self._metrics.put({"event": "fsm_transition", "fsm_state": TRAILING, "ts": time.time()})
-            return
+            # fall through to TRAILING ratchet logic below
 
         if pos.fsm_state != TRAILING:
             return
@@ -341,6 +343,8 @@ class ExecutionEngine:
         self._stats.append(stats)
         self.open_position = None
         self._signal_engine.record_trade()
+        if self._supervisor is not None:
+            self._supervisor.record_trade(stats)
         await self._metrics.put({
             "event": "trade_closed", "ts": time.time(),
             "direction": pos.direction, "pnl": pnl,

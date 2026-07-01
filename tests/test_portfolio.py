@@ -184,12 +184,11 @@ def test_update_latency_above_threshold_fires_halt():
     assert s.halt is True
 
 
-def test_update_snapshot_stores_equity_and_margin():
+def test_update_snapshot_no_error():
+    """update_snapshot should not raise (equity/margin read from snapshot in _check_triggers)."""
     s = _supervisor()
     snap = _snapshot(equity=5000.0, margin_used=1200.0)
-    s.update_snapshot(snap)
-    assert s._equity == 5000.0
-    assert s._margin_used == 1200.0
+    s.update_snapshot(snap)  # should be a no-op, must not raise
 
 
 # ---------------------------------------------------------------------------
@@ -252,9 +251,8 @@ def test_consecutive_losses_trigger():
 def test_heartbeat_timeout_trigger():
     s = _supervisor()
     s._starting_equity = 1000.0
-    # Simulate a heartbeat received 20s ago
-    s.update_heartbeat(time.monotonic() - 20.0)
-    gw = _gateway()
+    # Simulate a heartbeat received 20s ago (read from gateway, not supervisor)
+    gw = _gateway(heartbeat_age=20.0)
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None
@@ -265,8 +263,7 @@ def test_heartbeat_at_boundary_trips():
     """heartbeat_age == HEARTBEAT_TIMEOUT_S must trigger (>= check)."""
     s = _supervisor()
     s._starting_equity = 1000.0
-    s.update_heartbeat(time.monotonic() - 15.0)
-    gw = _gateway()
+    gw = _gateway(heartbeat_age=15.0)
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None
@@ -276,8 +273,8 @@ def test_heartbeat_at_boundary_trips():
 def test_latency_trigger():
     s = _supervisor()
     s._starting_equity = 1000.0
-    s._last_latency_ms = 2500.0
-    gw = _gateway()
+    # latency is read from gateway (not supervisor)
+    gw = _gateway(latency_ms=2500.0)
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None
@@ -288,8 +285,7 @@ def test_latency_at_boundary_trips():
     """latency == LATENCY_HALT_MS must trigger (>= check)."""
     s = _supervisor()
     s._starting_equity = 1000.0
-    s._last_latency_ms = 2000.0
-    gw = _gateway()
+    gw = _gateway(latency_ms=2000.0)
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None

@@ -31,7 +31,7 @@ CHANNELS = [
     "perpetual.{sym}.100ms",
     "chart.trades.{sym}.3",
     "user.changes.{sym}.raw",
-    "user.portfolio.BTC",
+    "user.portfolio.USDC",
 ]
 
 
@@ -85,7 +85,7 @@ async def main() -> None:
 
     # ExecutionEngine requires contract_value, so created after instrument lookup
     exec_engine = ExecutionEngine(
-        config, gateway, metrics_queue, signal_engine, contract_value,
+        config, gateway, metrics_queue, signal_engine, contract_value, supervisor,
     )
 
     # Shared mutable slot: updated by feature_task, read by trail_task

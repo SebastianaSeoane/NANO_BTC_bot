@@ -47,8 +47,9 @@ class PortfolioSupervisor:
 
     def update_snapshot(self, snapshot) -> None:
         """Update equity and margin state from a MarketSnapshot."""
-        self._equity = snapshot.equity
-        self._margin_used = snapshot.margin_used
+        # _equity and _margin_used were removed (dead code); _check_triggers
+        # reads from the snapshot parameter directly.
+        pass
 
     # ------------------------------------------------------------------
     # Trade result recording
@@ -115,8 +116,8 @@ class PortfolioSupervisor:
             daily_pnl = snapshot.realized_pnl_today + snapshot.unrealized_pnl
             self.daily_drawdown = max(0.0, -daily_pnl / self._starting_equity)
         margin_usage = snapshot.margin_used / snapshot.equity if snapshot.equity > 0 else 0
-        heartbeat_age = time.monotonic() - self._last_heartbeat_ts
-        latency_ms = self._last_latency_ms
+        heartbeat_age = time.monotonic() - gateway.last_heartbeat_ts
+        latency_ms = gateway.last_roundtrip_ms
 
         if self.daily_drawdown >= cfg.DAILY_DRAWDOWN_LIMIT:
             return f"daily_drawdown={self.daily_drawdown:.3f}"
