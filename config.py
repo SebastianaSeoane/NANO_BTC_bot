@@ -25,6 +25,7 @@ class Config:
     URGENCY_CROSS_THRESHOLD: float
     MAX_SLIPPAGE_PCT: float
     DAILY_DRAWDOWN_LIMIT: float
+    MARGIN_USAGE_LIMIT: float
     MAX_CONSECUTIVE_LOSSES: int
     HEARTBEAT_TIMEOUT_S: float
     LATENCY_HALT_MS: float
@@ -57,6 +58,7 @@ def load_config() -> Config:
         URGENCY_CROSS_THRESHOLD=float(os.environ.get("URGENCY_CROSS_THRESHOLD", "1.8")),
         MAX_SLIPPAGE_PCT=float(os.environ.get("MAX_SLIPPAGE_PCT", "0.001")),
         DAILY_DRAWDOWN_LIMIT=float(os.environ.get("DAILY_DRAWDOWN_LIMIT", "0.02")),
+        MARGIN_USAGE_LIMIT=float(os.environ.get("MARGIN_USAGE_LIMIT", "0.90")),
         MAX_CONSECUTIVE_LOSSES=int(os.environ.get("MAX_CONSECUTIVE_LOSSES", "3")),
         HEARTBEAT_TIMEOUT_S=float(os.environ.get("HEARTBEAT_TIMEOUT_S", "15")),
         LATENCY_HALT_MS=float(os.environ.get("LATENCY_HALT_MS", "2000")),
