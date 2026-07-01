@@ -198,8 +198,9 @@ async def main() -> None:
 
     try:
         await asyncio.gather(*tasks, gw)
-    except SystemExit as exc:
-        logger.info("Clean shutdown: %s", exc)
+    except (SystemExit, Exception) as exc:
+        logger.info("Pipeline terminated: %s", exc)
+    finally:
         for t in [*tasks, gw]:
             t.cancel()
         await asyncio.gather(*tasks, gw, return_exceptions=True)
