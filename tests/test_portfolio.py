@@ -19,6 +19,7 @@ def _config() -> MagicMock:
     cfg.MAX_CONSECUTIVE_LOSSES = 3
     cfg.HEARTBEAT_TIMEOUT_S = 15.0
     cfg.LATENCY_HALT_MS = 2000.0
+    cfg.MARGIN_USAGE_LIMIT = 0.90
     cfg.SYMBOL = "BTC_USDC-PERPETUAL"
     return cfg
 
@@ -114,6 +115,83 @@ def test_record_trade_breakeven_counts_as_win():
     assert s.consecutive_losses == 0
 
 
+def test_record_trade_updates_daily_pnl():
+    """record_trade must accumulate _daily_pnl and update daily_drawdown."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    s.record_trade(_trade_stats(pnl=-15.0))
+    s.record_trade(_trade_stats(pnl=-10.0))
+    assert s._daily_pnl == -25.0
+    # drawdown = max(0, -(-25)/1000) = 0.025
+    assert abs(s.daily_drawdown - 0.025) < 1e-9
+
+
+def test_record_trade_drawdown_positive_magnitude():
+    """daily_drawdown is always >= 0 even for losses."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    s.record_trade(_trade_stats(pnl=-20.0))
+    assert s.daily_drawdown >= 0.0
+
+
+def test_record_trade_fires_halt_on_max_consecutive_losses():
+    """record_trade sets halt when consecutive losses hit the limit."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    for _ in range(3):
+        s.record_trade(_trade_stats(pnl=-5.0))
+    assert s.halt is True
+
+
+def test_record_trade_fires_halt_on_daily_drawdown():
+    """record_trade sets halt when daily drawdown reaches limit."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    # 3% loss on first trade exceeds 2% limit
+    s.record_trade(_trade_stats(pnl=-30.0))
+    assert s.halt is True
+
+
+# ---------------------------------------------------------------------------
+# update_heartbeat / update_latency / update_snapshot
+# ---------------------------------------------------------------------------
+
+def test_update_heartbeat_stores_timestamp():
+    s = _supervisor()
+    ts = time.monotonic() - 5.0
+    s.update_heartbeat(ts)
+    assert s._last_heartbeat_ts == ts
+
+
+def test_update_latency_below_threshold_no_halt():
+    s = _supervisor()
+    s.update_latency(1999.0)
+    assert s._last_latency_ms == 1999.0
+    assert s.halt is False
+
+
+def test_update_latency_at_threshold_fires_halt():
+    """At exactly LATENCY_HALT_MS (>=), halt should be set."""
+    s = _supervisor()
+    s.update_latency(2000.0)
+    assert s._last_latency_ms == 2000.0
+    assert s.halt is True
+
+
+def test_update_latency_above_threshold_fires_halt():
+    s = _supervisor()
+    s.update_latency(2500.0)
+    assert s.halt is True
+
+
+def test_update_snapshot_stores_equity_and_margin():
+    s = _supervisor()
+    snap = _snapshot(equity=5000.0, margin_used=1200.0)
+    s.update_snapshot(snap)
+    assert s._equity == 5000.0
+    assert s._margin_used == 1200.0
+
+
 # ---------------------------------------------------------------------------
 # _check_triggers
 # ---------------------------------------------------------------------------
@@ -149,6 +227,17 @@ def test_margin_usage_trigger():
     assert "margin_usage" in result
 
 
+def test_margin_usage_at_boundary_trips():
+    """margin_usage == MARGIN_USAGE_LIMIT (0.90) must trigger (>= check)."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    gw = _gateway()
+    snap = _snapshot(equity=1000.0, margin_used=900.0)  # exactly 90%
+    result = s._check_triggers(snap, gw)
+    assert result is not None
+    assert "margin_usage" in result
+
+
 def test_consecutive_losses_trigger():
     s = _supervisor()
     s._starting_equity = 1000.0
@@ -163,7 +252,21 @@ def test_consecutive_losses_trigger():
 def test_heartbeat_timeout_trigger():
     s = _supervisor()
     s._starting_equity = 1000.0
-    gw = _gateway(heartbeat_age=20.0)  # exceeds 15s
+    # Simulate a heartbeat received 20s ago
+    s.update_heartbeat(time.monotonic() - 20.0)
+    gw = _gateway()
+    snap = _snapshot()
+    result = s._check_triggers(snap, gw)
+    assert result is not None
+    assert "heartbeat_age" in result
+
+
+def test_heartbeat_at_boundary_trips():
+    """heartbeat_age == HEARTBEAT_TIMEOUT_S must trigger (>= check)."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    s.update_heartbeat(time.monotonic() - 15.0)
+    gw = _gateway()
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None
@@ -173,7 +276,20 @@ def test_heartbeat_timeout_trigger():
 def test_latency_trigger():
     s = _supervisor()
     s._starting_equity = 1000.0
-    gw = _gateway(latency_ms=2500.0)  # exceeds 2000ms
+    s._last_latency_ms = 2500.0
+    gw = _gateway()
+    snap = _snapshot()
+    result = s._check_triggers(snap, gw)
+    assert result is not None
+    assert "latency" in result
+
+
+def test_latency_at_boundary_trips():
+    """latency == LATENCY_HALT_MS must trigger (>= check)."""
+    s = _supervisor()
+    s._starting_equity = 1000.0
+    s._last_latency_ms = 2000.0
+    gw = _gateway()
     snap = _snapshot()
     result = s._check_triggers(snap, gw)
     assert result is not None
