@@ -62,7 +62,7 @@ class OrderBookEngine:
             elif event["type"] == "update":
                 if self._sequence is not None and sequence is not None:
                     if sequence != self._sequence + 1:
-                        logger.warning(
+                        logger.debug(
                             "Book sequence gap: expected %d got %d",
                             self._sequence + 1, sequence,
                         )

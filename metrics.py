@@ -42,7 +42,6 @@ class MetricsLogger:
     def _write(self, event: dict) -> None:
         self._rotate()
         line = json.dumps(event)
-        print(line, flush=True)
         if self._fh:
             self._fh.write(line + "\n")
 

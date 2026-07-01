@@ -25,7 +25,7 @@ class SignalEngine:
         cfg = self._config
 
         def reject(reason: str) -> None:
-            logger.info("Signal rejected: %s", reason)
+            logger.debug("Signal rejected: %s", reason)
 
         # Stale data
         if snapshot is not None and snapshot.is_stale:
