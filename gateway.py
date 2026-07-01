@@ -5,9 +5,11 @@ import logging
 import time
 from uuid import uuid4
 
+import base64
 import httpx
 import jwt
 import websockets
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from websockets.exceptions import ConnectionClosed
 
@@ -30,8 +32,15 @@ class CoinbaseGateway:
         self._backoff = [1, 2, 4, 8, 16, 30, 60]
 
     def _build_jwt(self) -> str:
-        key_bytes = self._config.CDP_PRIVATE_KEY.encode()
-        private_key = load_pem_private_key(key_bytes, password=None)
+        raw = self._config.CDP_PRIVATE_KEY.strip()
+        if raw.startswith("-----"):
+            private_key = load_pem_private_key(raw.encode(), password=None)
+            algorithm = "ES256"
+        else:
+            # CDP Ed25519 key — base64-encoded, first 32 bytes are the seed
+            key_seed = base64.b64decode(raw)[:32]
+            private_key = Ed25519PrivateKey.from_private_bytes(key_seed)
+            algorithm = "EdDSA"
         now = int(time.time())
         payload = {
             "sub": self._config.CDP_KEY_NAME,
@@ -42,7 +51,7 @@ class CoinbaseGateway:
         return jwt.encode(
             payload,
             private_key,
-            algorithm="ES256",
+            algorithm=algorithm,
             headers={"kid": self._config.CDP_KEY_NAME, "nonce": str(uuid4())},
         )
 

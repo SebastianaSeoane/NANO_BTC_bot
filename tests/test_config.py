@@ -40,7 +40,8 @@ def test_config_loads_cdp_keys():
 
 
 def test_config_missing_key_raises():
-    with patch.dict(os.environ, {}, clear=True):
+    from unittest.mock import patch as _patch
+    with patch.dict(os.environ, {}, clear=True), _patch("dotenv.load_dotenv"):
         import importlib
         import config as cfg_mod
         importlib.reload(cfg_mod)
