@@ -200,7 +200,6 @@ async def main() -> None:
         for t in [*tasks, gw_task]:
             t.cancel()
         await asyncio.gather(*tasks, gw_task, return_exceptions=True)
-        sys.exit(0)
 
 
 def _suppress_ws_cleanup(args: sys.UnraisableHookArgs) -> None:
@@ -211,6 +210,7 @@ def _suppress_ws_cleanup(args: sys.UnraisableHookArgs) -> None:
 
 if __name__ == "__main__":
     sys.unraisablehook = _suppress_ws_cleanup
+    logging.getLogger("asyncio").setLevel(logging.CRITICAL)
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
