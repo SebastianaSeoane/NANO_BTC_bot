@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class CoinbaseGateway:
-    def __init__(self, config: Config, metrics_queue: asyncio.Queue) -> None:
+    def __init__(self, config: Config, metrics_queue: asyncio.Queue[dict]) -> None:
         self.raw_queue: asyncio.Queue[dict] = asyncio.Queue()
         self.last_heartbeat_ts: float = time.monotonic()
         self.last_roundtrip_ms: float = 0.0
@@ -98,7 +98,7 @@ class CoinbaseGateway:
                 attempt = 0
                 async for raw in self._ws:
                     self._dispatch(json.loads(raw))
-            except (ConnectionClosed, OSError, Exception) as exc:
+            except Exception as exc:
                 self.connected = False
                 delay = self._backoff[min(attempt, len(self._backoff) - 1)]
                 logger.warning("Disconnected (%s). Reconnect in %ds", exc, delay)

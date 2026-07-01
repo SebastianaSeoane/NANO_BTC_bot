@@ -44,7 +44,7 @@ def test_build_jwt_contains_key_name():
 
 
 def test_subscribe_message_format():
-    import asyncio, json
+    import asyncio
     from gateway import CoinbaseGateway
     cfg = _make_config()
     gw = CoinbaseGateway(cfg, asyncio.Queue())
@@ -71,7 +71,7 @@ def test_heartbeat_updates_ts():
     gw = CoinbaseGateway(_make_config(), asyncio.Queue())
     before = gw.last_heartbeat_ts
     gw._dispatch({"channel": "heartbeat", "events": []})
-    assert gw.last_heartbeat_ts >= before
+    assert gw.last_heartbeat_ts > before
 
 
 def test_non_heartbeat_goes_to_raw_queue():
