@@ -1,0 +1,116 @@
+import asyncio
+import pytest
+from unittest.mock import AsyncMock, MagicMock
+from models import Position, SizedSignal, Signal, Regime, FeatureSnapshot, ResearchResult
+
+
+def _regime():
+    return Regime(label="B", stop_mult=1.5, trail_mult=2.0,
+                  score_threshold=85.0, urgency_mult=1.0)
+
+
+def _feature():
+    return FeatureSnapshot(
+        timestamp=0.0, raw_ofi=1.0, weighted_ofi=1.0, queue_imbalance=0.1,
+        book_pressure=0.1, bid_ask_ratio=1.1, buyer_vol=100.0, seller_vol=50.0,
+        delta_vol=50.0, aggressive_buy_pct=0.67, aggressive_sell_pct=0.33,
+        bb_upper=101000.0, bb_mid=100000.0, bb_lower=99000.0,
+        bandwidth=0.02, bandwidth_percentile=3.0, atr_14=200.0, atr_percentile=25.0,
+        realized_vol_20=0.5, volume_percentile=55.0,
+        top5_bid_depth_usd=8000.0, top5_ask_depth_usd=7000.0,
+        spread_bps=3.0, mark_price=100000.0, funding_rate=-0.00002,
+        open_interest=5000000.0, open_interest_change=5000.0, equity=500.0,
+        vwap=100000.0, poc_price=99900.0,
+    )
+
+
+def _sized(direction="long"):
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction=direction, score=92.0, regime=r,
+                 features=f, research=ResearchResult(0.0, r, True, 92.0, 10.0, f),
+                 rejection_reason=None)
+    return SizedSignal(signal=sig, contracts=2, entry_price=100000.0,
+                       initial_stop=99700.0, tp1=100300.0, tp2=100600.0,
+                       risk_dollars=5.0, notional_usd=200000.0, leverage=2.0)
+
+
+def _make_exec():
+    exec_eng = MagicMock()
+    exec_eng.place_limit = AsyncMock(side_effect=["stop-id", "tp1-id", "tp2-id",
+                                                   "stop2-id", "stop3-id", "stop4-id",
+                                                   "stop5-id"])
+    exec_eng.cancel = AsyncMock()
+    exec_eng.open_position = None
+    return exec_eng
+
+
+def test_on_entry_places_stop_and_tp1():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=2, entry_price=100000.0,
+                   stop=99700.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=0, opened_at=0.0)
+    asyncio.run(tm.on_entry(_sized(), pos))
+    assert exec_eng.place_limit.call_count == 2
+    assert pos.stop_order_id == "stop-id"
+    assert pos.tp1_order_id == "tp1-id"
+    assert pos.fsm_state == 0
+
+
+def test_tp1_fill_moves_stop_to_breakeven():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=2, entry_price=100000.0,
+                   stop=99700.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=0, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    pos.tp1_order_id = "tp1-id"
+    tm.open_position = pos
+    asyncio.run(tm.on_fill("tp1-id", 100300.0))
+    assert pos.fsm_state == 1   # TP1_HIT
+    assert pos.stop >= pos.entry_price  # breakeven + fees
+    assert pos.contracts == 1   # 50% closed
+
+
+def test_update_trail_transitions_tp1_hit_to_trailing():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=1, entry_price=100000.0,
+                   stop=100020.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=1, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    tm.open_position = pos
+    asyncio.run(tm.update_trail(100400.0, 200.0))
+    assert pos.fsm_state == 2   # TRAILING
+
+
+def test_update_trail_ratchets_stop_upward():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=1, entry_price=100000.0,
+                   stop=100020.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=2, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    tm.open_position = pos
+    asyncio.run(tm.update_trail(100500.0, 200.0))
+    # trail distance = 200*2 = 400; candidate = 100500 - 400 = 100100 > 100020
+    assert pos.stop == 100100.0
+
+
+def test_trailing_to_tp2_resting_when_price_crosses_tp2():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=1, entry_price=100000.0,
+                   stop=100400.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=2, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    tm.open_position = pos
+    asyncio.run(tm.update_trail(100700.0, 200.0))
+    assert pos.fsm_state == 3   # TP2_RESTING
+    assert pos.tp2_order_id is not None
