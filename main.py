@@ -24,6 +24,7 @@ from basis_monitor import BasisMonitor
 from execution_analytics import ExecutionAnalytics
 from market_status import MarketStatusMonitor
 from metrics import MetricsLogger
+from structured_logger import StructuredLogger
 from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
 from research import ResearchEngine
@@ -65,6 +66,7 @@ async def main() -> None:
 
     # ── Components ────────────────────────────────────────────────────────────
     metrics_logger = MetricsLogger(config.LOG_DIR, config.LOG_RETAIN_DAYS)
+    structured_log = StructuredLogger(config.LOG_DIR)
     diagnostics = DiagnosticsCollector(config.LOG_DIR)
     instrument = BIT_INSTRUMENT
     shadow_trader = ShadowTrader(diagnostics, instrument)
@@ -108,6 +110,7 @@ async def main() -> None:
         ),
     )
     trade_manager.set_exit_manager(exit_manager)
+    trade_manager.set_structured_logger(structured_log)
 
     # ── Startup: fetch contract specs ─────────────────────────────────────────
     gw_task = asyncio.create_task(gateway.run())
@@ -135,6 +138,7 @@ async def main() -> None:
     try:
         active_symbol = await contract_manager.refresh_active_contract(gateway)
         gateway.active_product_id = active_symbol
+        trade_manager._active_contract = active_symbol
         logger.info(
             "Active contract: %s  expiry=%s  days_to_expiry=%d",
             active_symbol,
@@ -220,6 +224,12 @@ async def main() -> None:
                     reason = "near_expiry" if contract_manager.is_near_expiry else "market_halted"
                     logger.info("Signal blocked: %s (%s)", contract_manager.active_symbol, reason)
                     await metrics_queue.put({"event": f"signal_blocked_{reason}", "ts": time.time()})
+                    structured_log.log(
+                        "signal_blocked",
+                        contract=contract_manager.active_symbol,
+                        reason="near_expiry" if contract_manager.is_near_expiry else "market_halted",
+                        days_to_expiry=contract_manager.days_to_expiry,
+                    )
                 else:
                     sized = risk_manager.size(
                         sig,
@@ -230,6 +240,15 @@ async def main() -> None:
                     if sized is not None:
                         signal_engine.mark_accepted()   # block duplicates until exec confirms
                         await sized_queue.put(sized)
+                        structured_log.log_signal_generated(
+                            contract=contract_manager.active_symbol,
+                            direction=sig.direction,
+                            score=sig.score,
+                            regime=sig.regime.label,
+                            equity=portfolio_monitor.equity,
+                            contracts=sized.contracts,
+                            entry_price=sized.entry_price,
+                        )
                         # Shadow trade runs in parallel without placing real orders
                         try:
                             shadow_queue.put_nowait(sized)
@@ -279,6 +298,11 @@ async def main() -> None:
                 # signal_task will see a ghost open position indefinitely).
                 if execution_engine.open_position is None:
                     trade_manager.open_position = None
+                structured_log.log_rollover(
+                    old_contract=contract_manager.active_symbol,
+                    new_contract=gateway.active_product_id,
+                )
+                trade_manager._active_contract = gateway.active_product_id
                 # handle_rollover already re-subscribed; no second subscribe needed
 
     async def health_task() -> None:
@@ -298,6 +322,13 @@ async def main() -> None:
                 "ts": time.time(),
                 **performance_tracker.summary(),
             })
+            structured_log.log_heartbeat(
+                contract=contract_manager.active_symbol,
+                equity=portfolio_monitor.equity,
+                mark_price=market_data.snapshot.mark_price,
+                days_to_expiry=contract_manager.days_to_expiry,
+                is_near_expiry=contract_manager.is_near_expiry,
+            )
 
     async def metrics_task() -> None:
         await metrics_logger.run(metrics_queue)

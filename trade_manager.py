@@ -40,6 +40,8 @@ class TradeManager:
         self._instrument = instrument
         self._performance_tracker = None
         self._exit_mgr = None        # set via set_exit_manager()
+        self._structured_log: object | None = None
+        self._active_contract: str = ""
 
         self.open_position: Position | None = None
 
@@ -58,6 +60,9 @@ class TradeManager:
     def set_exit_manager(self, mgr: object) -> None:
         """Inject the ExitManager. Must be called before any trades fire."""
         self._exit_mgr = mgr
+
+    def set_structured_logger(self, slog: object) -> None:
+        self._structured_log = slog
 
     # ── Entry ──────────────────────────────────────────────────────────────────
 
@@ -85,6 +90,19 @@ class TradeManager:
         pos.tp1_contracts    = tp1_ct
         pos.tp2_contracts    = tp2_ct
         pos.runner_contracts = runner_ct
+
+        if self._structured_log is not None:
+            self._structured_log.log_position_opened(
+                contract=getattr(self, "_active_contract", "?"),
+                direction=pos.direction,
+                entry=pos.entry_price,
+                contracts=pos.contracts,
+                stop=pos.stop,
+                tp1=pos.tp1,
+                tp2=pos.tp2,
+                risk_dollars=pos.risk_dollars,
+                leverage=sized.leverage,
+            )
 
         stop_id = await self._exec.place_limit(
             close_dir, pos.stop, pos.contracts,
@@ -400,6 +418,18 @@ class TradeManager:
 
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(stats)
+
+        if self._structured_log is not None:
+            self._structured_log.log_position_closed(
+                contract=getattr(self, "_active_contract", "?"),
+                direction=pos.direction,
+                entry=pos.entry_price,
+                exit_price=exit_price,
+                pnl=stats.pnl,
+                r_multiple=stats.r_multiple,
+                exit_reason=stats.exit_reason,
+                duration_s=stats.duration_s,
+            )
 
         # ── Exit quality metrics ───────────────────────────────────────────────
         if self._exit_mgr is not None:
