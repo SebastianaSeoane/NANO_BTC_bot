@@ -1,5 +1,6 @@
 from collections import deque
 from unittest.mock import MagicMock
+from instrument import BIT_INSTRUMENT
 from models import FeatureSnapshot, Regime, ResearchResult, Signal
 from risk import RiskEngine
 
@@ -45,12 +46,11 @@ def _supervisor(halt=False, drawdown=-0.005) -> MagicMock:
 
 
 def test_basic_sizing():
-    # With the corrected formula: raw_contracts = risk_dollars * mark_price / (stop_distance * cv)
-    # = 5.0 * 100_000 / (300 * 1.0) = 1666; capped by max_contracts=1500; notional=1500;
-    # required_margin=500; buffer=600 → margin_available must be >= 600.
-    engine = RiskEngine(_config())
+    # contracts = risk / (stop × 0.01 BTC) = 5 / (300 × 0.01) = 1
+    # notional = 1 × 0.01 × 100k = $1,000; leverage = 2.0; required_margin_w_buffer = $400
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=600.0, contract_value=1.0,
+                         margin_available=600.0,
                          supervisor=_supervisor())
     assert result is not None
     assert result.contracts >= 1
@@ -58,26 +58,26 @@ def test_basic_sizing():
 
 
 def test_contracts_at_least_1():
-    engine = RiskEngine(_config())
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=600.0, contract_value=1.0,
+                         margin_available=600.0,
                          supervisor=_supervisor())
     assert result is not None
     assert result.contracts >= 1
 
 
 def test_halt_rejects():
-    engine = RiskEngine(_config())
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=600.0, contract_value=1.0,
+                         margin_available=600.0,
                          supervisor=_supervisor(halt=True))
     assert result is None
 
 
 def test_stop_level_long():
-    engine = RiskEngine(_config())
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     r = engine.size(_signal("long"), mark_price=100_000.0,
-                    margin_available=600.0, contract_value=1.0,
+                    margin_available=600.0,
                     supervisor=_supervisor())
     assert r is not None
     assert r.initial_stop < r.entry_price
@@ -86,9 +86,9 @@ def test_stop_level_long():
 
 
 def test_stop_level_short():
-    engine = RiskEngine(_config())
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     r = engine.size(_signal("short"), mark_price=100_000.0,
-                    margin_available=600.0, contract_value=1.0,
+                    margin_available=600.0,
                     supervisor=_supervisor())
     assert r is not None
     assert r.initial_stop > r.entry_price
@@ -97,17 +97,42 @@ def test_stop_level_short():
 
 
 def test_leverage_within_limit():
-    engine = RiskEngine(_config())
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     r = engine.size(_signal(), mark_price=100_000.0,
-                    margin_available=600.0, contract_value=1.0,
+                    margin_available=600.0,
                     supervisor=_supervisor())
     assert r is not None
     assert r.leverage <= 3.0
 
 
 def test_insufficient_margin_rejects():
-    engine = RiskEngine(_config())
+    engine = RiskEngine(_config(), BIT_INSTRUMENT)
     result = engine.size(_signal(), mark_price=100_000.0,
-                         margin_available=0.1, contract_value=1.0,
+                         margin_available=0.1,
                          supervisor=_supervisor())
     assert result is None
+
+
+def test_instrument_contract_size_used():
+    """RiskEngine reads contract_size from Instrument, not a hardcoded constant."""
+    from instrument import Instrument
+    # A fake instrument with a different contract size
+    big_contract = Instrument(
+        symbol_base="FAKE", exchange="Test", contract_size=1.0,
+        tick_size=1.0, tick_value=1.0, settlement="Cash",
+        quote_currency="USD", base_asset="BTC",
+        has_funding=False, has_expiry=True, fee_taker_pct=0.0002,
+    )
+    engine_small = RiskEngine(_config(), BIT_INSTRUMENT)   # 0.01 BTC/contract
+    engine_large = RiskEngine(_config(), big_contract)      # 1.0 BTC/contract
+
+    r_small = engine_small.size(_signal(), mark_price=100_000.0,
+                                 margin_available=600.0, supervisor=_supervisor())
+    r_large = engine_large.size(_signal(), mark_price=100_000.0,
+                                 margin_available=600.0, supervisor=_supervisor())
+
+    # Larger contract → fewer contracts to stay within risk limit
+    assert r_small is not None
+    # Large contract may be None (margin check) or give contracts=1 (floor)
+    if r_large is not None:
+        assert r_large.contracts <= r_small.contracts

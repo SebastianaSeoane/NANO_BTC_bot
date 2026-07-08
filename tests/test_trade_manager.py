@@ -84,7 +84,7 @@ def test_update_trail_transitions_tp1_hit_to_trailing():
                    fsm_state=1, opened_at=0.0)
     pos.stop_order_id = "stop-id"
     tm.open_position = pos
-    asyncio.run(tm.update_trail(100400.0, 200.0))
+    asyncio.run(tm.update_trail(100400.0))   # features=None → fallback atr=200
     assert pos.fsm_state == 2   # TRAILING
 
 
@@ -97,7 +97,7 @@ def test_update_trail_ratchets_stop_upward():
                    fsm_state=2, opened_at=0.0)
     pos.stop_order_id = "stop-id"
     tm.open_position = pos
-    asyncio.run(tm.update_trail(100500.0, 200.0))
+    asyncio.run(tm.update_trail(100500.0))   # features=None, no exit_mgr → 2×atr=400
     # trail distance = 200*2 = 400; candidate = 100500 - 400 = 100100 > 100020
     assert pos.stop == 100100.0
 
@@ -111,7 +111,7 @@ def test_trailing_to_tp2_resting_when_price_crosses_tp2():
                    fsm_state=2, opened_at=0.0)
     pos.stop_order_id = "stop-id"
     tm.open_position = pos
-    asyncio.run(tm.update_trail(100700.0, 200.0))
+    asyncio.run(tm.update_trail(100700.0))   # features=None → fallback atr
     assert pos.fsm_state == 3   # TP2_RESTING
     assert pos.tp2_order_id is not None
 
@@ -139,8 +139,8 @@ def test_stop_fill_closes_position():
     stats = pt.record_trade.call_args[0][0]
     assert stats.direction == "long"
     assert stats.exit == 99_700.0
-    # PnL = (99700 - 100000) * 2 = -600
-    assert abs(stats.pnl - (-600.0)) < 1.0
+    # PnL = (99700 - 100000) * 2 * 0.01 = -6.0
+    assert abs(stats.pnl - (-6.0)) < 1e-9
 
 
 def test_tp2_fill_closes_position():
@@ -163,5 +163,61 @@ def test_tp2_fill_closes_position():
     assert exec_eng.open_position is None
     pt.record_trade.assert_called_once()
     stats = pt.record_trade.call_args[0][0]
-    assert stats.pnl == pytest.approx(600.0)
+    # PnL = (100600 - 100000) * 1 * 0.01 = 6.0
+    assert stats.pnl == pytest.approx(6.0)
     assert stats.fsm_exit_state == TP2_RESTING
+
+
+def test_instrument_cv_used_in_pnl():
+    """When instrument is injected, contract_size comes from it, not the fallback."""
+    from trade_manager import TradeManager, ENTERED
+    from instrument import Instrument, BIT_INSTRUMENT
+    from models import Position
+
+    exec_eng = _make_exec()
+    # Use BIT_INSTRUMENT (contract_size=0.01) explicitly
+    tm = TradeManager(object(), exec_eng, asyncio.Queue(), instrument=BIT_INSTRUMENT)
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    pos = Position(direction="long", contracts=2, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    pos.tp1_order_id = "tp1-id"
+    pos.tp2_order_id = None
+    tm.open_position = pos
+    exec_eng.open_position = pos
+    asyncio.run(tm.on_fill("stop-id", 99_700.0))
+    stats = pt.record_trade.call_args[0][0]
+    # PnL = (99700 - 100000) * 2 * 0.01 = -6.0
+    assert abs(stats.pnl - (-6.0)) < 1e-9
+
+
+def test_instrument_large_cv_changes_pnl():
+    """A bigger contract_size produces proportionally larger PnL."""
+    from trade_manager import TradeManager, ENTERED
+    from instrument import Instrument
+    from models import Position
+
+    large_instr = Instrument(
+        symbol_base="FAKE", exchange="Test", contract_size=1.0,
+        tick_size=1.0, tick_value=1.0, settlement="Cash",
+        quote_currency="USD", base_asset="BTC",
+        has_funding=False, has_expiry=True, fee_taker_pct=0.0002,
+    )
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue(), instrument=large_instr)
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    pos = Position(direction="long", contracts=2, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    pos.tp1_order_id = "tp1-id"
+    pos.tp2_order_id = None
+    tm.open_position = pos
+    exec_eng.open_position = pos
+    asyncio.run(tm.on_fill("stop-id", 99_700.0))
+    stats = pt.record_trade.call_args[0][0]
+    # PnL = (99700 - 100000) * 2 * 1.0 = -600.0  (100× larger than the nano case)
+    assert abs(stats.pnl - (-600.0)) < 1e-9

@@ -2,21 +2,22 @@ from __future__ import annotations
 import logging
 import math
 
+from instrument import Instrument
 from models import Signal, SizedSignal
 
 logger = logging.getLogger(__name__)
 
 
 class RiskManager:
-    def __init__(self, config) -> None:
+    def __init__(self, config, instrument: Instrument) -> None:
         self._config = config
+        self._instrument = instrument
 
     def size(
         self,
         signal: Signal,
         mark_price: float,
         margin_available: float,
-        contract_value: float,
         supervisor,
     ) -> SizedSignal | None:
         cfg = self._config
@@ -41,13 +42,19 @@ class RiskManager:
             logger.info("Risk rejected: zero stop distance")
             return None
 
-        raw_contracts = math.floor(risk_dollars * mark_price / (stop_distance * contract_value))
-        max_contracts = math.floor((equity * cfg.MAX_LEVERAGE) / contract_value)
-        contracts = max(1, min(raw_contracts, max_contracts))
+        # contract_value = BTC per contract (0.01 for nano contracts)
+        # risk = contracts × stop_distance × contract_value
+        # → contracts = risk / (stop_distance × contract_value)
+        contract_value = self._instrument.contract_size
+        raw_contracts  = math.floor(risk_dollars / (stop_distance * contract_value))
+        notional_per_c = contract_value * mark_price          # USD value of one contract
+        # Cap at leverage limit AND bake in the 20% margin buffer so the check below always passes
+        max_contracts  = math.floor((equity * cfg.MAX_LEVERAGE) / (notional_per_c * 1.20))
+        contracts      = max(1, min(raw_contracts, max_contracts))
 
-        entry_price = mark_price
-        notional_usd = contracts * contract_value
-        leverage = notional_usd / equity
+        entry_price  = mark_price
+        notional_usd = contracts * notional_per_c
+        leverage     = notional_usd / equity
 
         # Stop & TP
         if signal.direction == "long":
