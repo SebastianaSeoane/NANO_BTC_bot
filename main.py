@@ -20,6 +20,7 @@ from gateway import CoinbaseGateway
 from instrument import BIT_INSTRUMENT
 from instrument_validator import InstrumentValidator
 from market_data import MarketDataEngine
+from basis_monitor import BasisMonitor
 from market_status import MarketStatusMonitor
 from metrics import MetricsLogger
 from performance import PerformanceTracker
@@ -146,6 +147,10 @@ async def main() -> None:
 
     health_monitor = ContractHealthMonitor(contract_manager, metrics_queue)
     market_status_monitor = MarketStatusMonitor(gateway, contract_manager, metrics_queue)
+    basis_monitor = BasisMonitor(
+        gateway, metrics_queue,
+        futures_price_fn=lambda: market_data.snapshot.mark_price,
+    )
 
     # ── Signal handlers ───────────────────────────────────────────────────────
     def _handle_shutdown(sig_num, frame):  # type: ignore[type-arg]
@@ -279,6 +284,9 @@ async def main() -> None:
     async def market_status_task() -> None:
         await market_status_monitor.run()
 
+    async def basis_task() -> None:
+        await basis_monitor.run()
+
     async def perf_task() -> None:
         while True:
             await asyncio.sleep(300.0)
@@ -358,6 +366,10 @@ async def main() -> None:
                 "is_near_expiry":   contract_manager.is_near_expiry,
                 "needs_rollover":   contract_manager.needs_rollover,
             }
+            stats["basis"] = {
+                "basis":     round(basis_monitor.last_basis, 2) if basis_monitor.last_basis is not None else None,
+                "basis_pct": round(basis_monitor.last_basis_pct, 4) if basis_monitor.last_basis_pct is not None else None,
+            }
             stats["trades"] = [
                 {
                     "ts":            t.ts,
@@ -391,6 +403,7 @@ async def main() -> None:
         asyncio.create_task(rollover_task()),
         asyncio.create_task(health_task()),
         asyncio.create_task(market_status_task()),
+        asyncio.create_task(basis_task()),
         asyncio.create_task(perf_task()),
         asyncio.create_task(portfolio_monitor.run(
             lambda: market_data.snapshot, gateway, execution_engine, metrics_queue,

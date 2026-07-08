@@ -149,6 +149,21 @@ class CoinbaseGateway:
             logger.debug("get_product_status(%s) failed: %s", symbol, exc)
         return None
 
+    async def get_spot_price(self) -> float | None:
+        """Fetch the most recent BTC-USDC spot trade price.
+
+        Used by BasisMonitor for diagnostics only. Returns None on error.
+        The endpoint returns recent market trades; the first entry is the latest.
+        """
+        try:
+            data = await self._get("/market/market-trades?product_id=BTC-USDC&limit=1")
+            trades = data.get("trades", [])
+            if trades:
+                return float(trades[0]["price"])
+        except Exception as exc:
+            logger.debug("get_spot_price failed: %s", exc)
+        return None
+
     def _dispatch(self, msg: dict) -> None:
         if msg.get("channel") == "heartbeats":
             self.last_heartbeat_ts = time.monotonic()
