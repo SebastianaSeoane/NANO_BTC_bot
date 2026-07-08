@@ -7,7 +7,6 @@ trade_manager synced, metrics published.
 """
 from __future__ import annotations
 import asyncio
-import contextlib
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from instrument import BIT_INSTRUMENT
