@@ -7,15 +7,23 @@ import sys
 import time
 
 from config import load_config
+from contract_manager import ContractManager
+from dashboard import DashboardServer
+from diagnostics import DiagnosticsCollector
 from execution import ExecutionEngine
+from exit_manager import (
+    AdaptiveTrailConfig, BreakevenConfig, MomentumScalingConfig, ExitManager,
+)
 from feature_store import FeatureEngine
 from gateway import CoinbaseGateway
+from instrument import BIT_INSTRUMENT
 from market_data import MarketDataEngine
 from metrics import MetricsLogger
 from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
 from research import ResearchEngine
 from risk import RiskManager
+from shadow_trader import ShadowTrader
 from signal_engine import SignalEngine
 from trade_manager import TradeManager
 
@@ -47,16 +55,23 @@ async def main() -> None:
     research_queue: asyncio.Queue = asyncio.Queue(maxsize=10)
     signal_queue: asyncio.Queue = asyncio.Queue(maxsize=5)
     sized_queue: asyncio.Queue = asyncio.Queue(maxsize=5)
+    diag_queue: asyncio.Queue = asyncio.Queue(maxsize=500)
+    shadow_queue: asyncio.Queue = asyncio.Queue(maxsize=50)
 
     # ── Components ────────────────────────────────────────────────────────────
     metrics_logger = MetricsLogger(config.LOG_DIR, config.LOG_RETAIN_DAYS)
+    diagnostics = DiagnosticsCollector(config.LOG_DIR)
+    instrument = BIT_INSTRUMENT
+    shadow_trader = ShadowTrader(diagnostics, instrument)
+    dashboard = DashboardServer(port=8080)
+    dashboard.start()
     gateway = CoinbaseGateway(config, metrics_queue)
     market_data = MarketDataEngine()
     feature_engine = FeatureEngine()
-    research_engine = ResearchEngine()
-    signal_engine = SignalEngine(config)
-    risk_manager = RiskManager(config)
-    performance_tracker = PerformanceTracker()
+    research_engine = ResearchEngine(has_funding=instrument.has_funding)
+    signal_engine = SignalEngine(config, has_funding=instrument.has_funding)
+    risk_manager = RiskManager(config, instrument)
+    performance_tracker = PerformanceTracker(log_dir=config.LOG_DIR)
     portfolio_monitor = PortfolioMonitor(config)
     portfolio_monitor.set_performance_tracker(performance_tracker)
 
@@ -65,22 +80,53 @@ async def main() -> None:
     execution_engine = ExecutionEngine(config, metrics_queue)
     portfolio_monitor.set_execution_engine(execution_engine)
 
-    trade_manager = TradeManager(config, execution_engine, metrics_queue)
+    trade_manager = TradeManager(config, execution_engine, metrics_queue, instrument)
     trade_manager.set_performance_tracker(portfolio_monitor)
     execution_engine.set_trade_manager(trade_manager)
+
+    # ── Exit Manager (Upgrades 1-3) ───────────────────────────────────────────
+    exit_manager = ExitManager(
+        trail_cfg=AdaptiveTrailConfig(
+            enabled=True,
+            low_pct_threshold=30.0, high_pct_threshold=70.0,
+        ),
+        be_cfg=BreakevenConfig(
+            enabled=True,
+            trigger_r=0.5,
+            tick_size=instrument.tick_size,       # BIT: $5.00 (was $0.50 for PERP)
+            fee_pct=instrument.fee_taker_pct,     # 0.02%
+        ),
+        scale_cfg=MomentumScalingConfig(
+            enabled=True,
+        ),
+    )
+    trade_manager.set_exit_manager(exit_manager)
 
     # ── Startup: fetch contract specs ─────────────────────────────────────────
     gw_task = asyncio.create_task(gateway.run())
     while not gateway.connected:
         await asyncio.sleep(0.1)
 
+    # BIT_INSTRUMENT: contract specs are static — no REST call needed for spec
+    logger.info(
+        "Instrument: %s contract_size=%.3f tick_size=%.2f has_funding=%s has_expiry=%s",
+        instrument.symbol_base, instrument.contract_size,
+        instrument.tick_size, instrument.has_funding, instrument.has_expiry,
+    )
+
+    # Active contract is resolved by ContractManager from the Coinbase API
+    contract_manager = ContractManager(instrument)
     try:
-        await gateway.get_product()
+        active_symbol = await contract_manager.refresh_active_contract(gateway)
+        gateway.active_product_id = active_symbol
+        logger.info(
+            "Active contract: %s  expiry=%s  days_to_expiry=%d",
+            active_symbol,
+            contract_manager.expiry_date.strftime("%Y-%m-%d") if contract_manager.expiry_date else "?",
+            contract_manager.days_to_expiry,
+        )
     except Exception as exc:
-        logger.warning("get_product failed (continuing): %s", exc)
-    # BTC-PERP-INTX: 1 contract = 1 USD notional
-    contract_value = 1.0
-    logger.info("Product %s: contract_value=%s", config.SYMBOL, contract_value)
+        logger.warning("ContractManager refresh failed (%s) — using base symbol", exc)
 
     await gateway.subscribe(CHANNELS)
 
@@ -92,7 +138,8 @@ async def main() -> None:
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
-    _last_atr: list[float] = [200.0]
+    _last_atr:      list[float]  = [200.0]
+    _last_features: list[object] = [None]   # latest FeatureSnapshot for adaptive trail
 
     # ── Pipeline tasks ────────────────────────────────────────────────────────
 
@@ -114,7 +161,8 @@ async def main() -> None:
             features = feature_engine.compute(snapshot)
             feature_queue.task_done()
             if features is not None:
-                _last_atr[0] = features.atr_14
+                _last_atr[0]      = features.atr_14
+                _last_features[0] = features          # cache for adaptive trail
                 await research_queue.put(features)
 
     async def research_task() -> None:
@@ -124,33 +172,57 @@ async def main() -> None:
             research_queue.task_done()
             await signal_queue.put(result)
 
+    _last_closed_count = 0
+
     async def signal_task() -> None:
+        nonlocal _last_closed_count
         while True:
             result = await signal_queue.get()
             signal_queue.task_done()
+
+            # Detect trade close → reset signal_engine cooldown
+            closed_count = len(portfolio_monitor.closed_trades)
+            if closed_count > _last_closed_count:
+                signal_engine.record_trade()
+                _last_closed_count = closed_count
+
             sig = signal_engine.evaluate(
                 result,
                 open_position=trade_manager.open_position,
                 snapshot=market_data.snapshot,
+                diag_queue=diag_queue,
             )
             if sig is not None:
-                sized = risk_manager.size(
-                    sig,
-                    mark_price=market_data.snapshot.mark_price,
-                    margin_available=portfolio_monitor.equity,
-                    contract_value=contract_value,
-                    supervisor=portfolio_monitor,
-                )
-                if sized is not None:
-                    await sized_queue.put(sized)
-                    await metrics_queue.put({
-                        "event": "signal_generated", "ts": time.time(),
-                        "direction": sig.direction, "score": sig.score,
-                        "regime": sig.regime.label,
-                        "contracts": sized.contracts,
-                    })
+                if contract_manager.is_near_expiry:
+                    logger.info(
+                        "Signal blocked: %s near expiry (%d days)",
+                        contract_manager.active_symbol,
+                        contract_manager.days_to_expiry,
+                    )
+                    await metrics_queue.put({"event": "signal_blocked_near_expiry", "ts": time.time()})
                 else:
-                    await metrics_queue.put({"event": "signal_rejected_by_risk", "ts": time.time()})
+                    sized = risk_manager.size(
+                        sig,
+                        mark_price=market_data.snapshot.mark_price,
+                        margin_available=portfolio_monitor.equity,
+                        supervisor=portfolio_monitor,
+                    )
+                    if sized is not None:
+                        signal_engine.mark_accepted()   # block duplicates until exec confirms
+                        await sized_queue.put(sized)
+                        # Shadow trade runs in parallel without placing real orders
+                        try:
+                            shadow_queue.put_nowait(sized)
+                        except asyncio.QueueFull:
+                            pass
+                        await metrics_queue.put({
+                            "event": "signal_generated", "ts": time.time(),
+                            "direction": sig.direction, "score": sig.score,
+                            "regime": sig.regime.label,
+                            "contracts": sized.contracts,
+                        })
+                    else:
+                        await metrics_queue.put({"event": "signal_rejected_by_risk", "ts": time.time()})
             else:
                 await metrics_queue.put({"event": "signal_rejected", "ts": time.time()})
 
@@ -162,7 +234,27 @@ async def main() -> None:
             await asyncio.sleep(10.0)
             snap = market_data.snapshot
             if snap.mark_price > 0.0:
-                await trade_manager.update_trail(snap.mark_price, _last_atr[0])
+                await trade_manager.update_trail(snap.mark_price, _last_features[0])
+
+    async def rollover_task() -> None:
+        """Check hourly whether the active contract needs rolling."""
+        while True:
+            await asyncio.sleep(3600.0)  # check every hour
+            if contract_manager.is_near_expiry:
+                logger.warning(
+                    "CONTRACT NEAR EXPIRY: %s  days_to_expiry=%d  new entries blocked",
+                    contract_manager.active_symbol,
+                    contract_manager.days_to_expiry,
+                )
+            if contract_manager.needs_rollover:
+                logger.warning(
+                    "CONTRACT ROLLOVER: %s has expired — rolling to next contract",
+                    contract_manager.active_symbol,
+                )
+                await contract_manager.handle_rollover(
+                    gateway, execution_engine, market_data.snapshot,
+                )
+                await gateway.subscribe(CHANNELS)
 
     async def perf_task() -> None:
         while True:
@@ -176,6 +268,94 @@ async def main() -> None:
     async def metrics_task() -> None:
         await metrics_logger.run(metrics_queue)
 
+    async def diag_drain_task() -> None:
+        while True:
+            record = await diag_queue.get()
+            diagnostics.record_eval(record)
+            diag_queue.task_done()
+
+    async def shadow_task() -> None:
+        await shadow_trader.run(shadow_queue, lambda: market_data.snapshot.mark_price)
+
+    async def dashboard_task() -> None:
+        while True:
+            await asyncio.sleep(5.0)
+            stats = diagnostics.get_stats()
+
+            # Live paper trading state
+            pos = execution_engine.open_position
+            mark = market_data.snapshot.mark_price
+            paper: dict = {
+                "balance":            round(portfolio_monitor.equity, 2),
+                "daily_pnl":          round(portfolio_monitor._daily_pnl, 2),
+                "daily_drawdown_pct": round(portfolio_monitor.daily_drawdown * 100, 2),
+                "consecutive_losses": portfolio_monitor._consecutive_losses,
+                "halt":               portfolio_monitor.halt,
+                "mark_price":         round(mark, 2),
+                "position":           None,
+            }
+            if pos is not None and mark > 0:
+                mult  = 1 if pos.direction == "long" else -1
+                upnl  = (mark - pos.entry_price) * pos.contracts * instrument.contract_size * mult
+                # BIT is a regulated futures contract — no perpetual-specific
+                # liquidation price API. Unrealized PnL is computed locally.
+                liq_price: float | None = None
+
+                fsm_labels = {0: "ENTERED", 1: "TP1_HIT", 2: "TRAILING", 3: "TP2_RESTING", 4: "RUNNER"}
+                pos_data: dict = {
+                    "direction":      pos.direction,
+                    "contracts":      pos.contracts,
+                    "entry":          round(pos.entry_price, 2),
+                    "mark":           round(mark, 2),
+                    "upnl":           round(upnl, 4),
+                    "stop":           round(pos.stop, 2),
+                    "tp1":            round(pos.tp1, 2),
+                    "tp2":            round(pos.tp2, 2),
+                    "fsm":            fsm_labels.get(pos.fsm_state, str(pos.fsm_state)),
+                    "runner":         pos.runner_contracts,
+                    "be_active":      pos.breakeven_activated,
+                    "momentum_score": round(pos.momentum_score_at_entry, 1),
+                }
+                if liq_price is not None:
+                    pos_data["liq_price"] = round(liq_price, 2)
+                paper["position"] = pos_data
+            stats["paper"]        = paper
+            stats["perf"]         = performance_tracker.summary()
+            stats["exit_metrics"] = exit_manager.metrics.summary()
+            stats["instrument"] = {
+                "symbol":           contract_manager.active_symbol,
+                "exchange":         instrument.exchange,
+                "contract_size":    instrument.contract_size,
+                "tick_size":        instrument.tick_size,
+                "tick_value":       instrument.tick_value,
+                "settlement":       instrument.settlement,
+                "has_funding":      instrument.has_funding,
+                "expiry":           contract_manager.expiry_date.strftime("%Y-%m-%d") if contract_manager.expiry_date else None,
+                "days_to_expiry":   contract_manager.days_to_expiry,
+                "is_near_expiry":   contract_manager.is_near_expiry,
+                "needs_rollover":   contract_manager.needs_rollover,
+            }
+            stats["trades"] = [
+                {
+                    "ts":            t.ts,
+                    "direction":     t.direction,
+                    "entry":         t.entry,
+                    "exit":          t.exit,
+                    "exit_reason":   t.exit_reason,
+                    "pnl":           round(t.pnl, 4),
+                    "r_multiple":    t.r_multiple,
+                    "duration_min":  round(t.duration_s / 60, 1),
+                    "entry_score":   round(t.entry_score, 1),
+                    "regime":        t.regime,
+                    "bandwidth_pct": round(t.bandwidth_pct, 1),
+                    "volume_pct":    round(t.volume_pct, 1),
+                    "ofi":           round(t.ofi, 4),
+                    "contracts":     t.contracts,
+                }
+                for t in performance_tracker.trades[-50:]
+            ][::-1]   # newest first
+            dashboard.update_stats(stats)
+
     # ── Launch ────────────────────────────────────────────────────────────────
     tasks = [
         asyncio.create_task(demux_task()),
@@ -185,11 +365,15 @@ async def main() -> None:
         asyncio.create_task(signal_task()),
         asyncio.create_task(exec_task()),
         asyncio.create_task(trail_task()),
+        asyncio.create_task(rollover_task()),
         asyncio.create_task(perf_task()),
         asyncio.create_task(portfolio_monitor.run(
             lambda: market_data.snapshot, gateway, execution_engine, metrics_queue,
         )),
         asyncio.create_task(metrics_task()),
+        asyncio.create_task(diag_drain_task()),
+        asyncio.create_task(shadow_task()),
+        asyncio.create_task(dashboard_task()),
     ]
 
     try:
@@ -200,6 +384,44 @@ async def main() -> None:
         for t in [*tasks, gw_task]:
             t.cancel()
         await asyncio.gather(*tasks, gw_task, return_exceptions=True)
+
+        # ── Auto-close open position at shutdown ──────────────────────────────
+        pos = execution_engine.open_position
+        mark = market_data.snapshot.mark_price if market_data.snapshot else 0.0
+        if pos is not None and mark > 0:
+            mult = 1 if pos.direction == "long" else -1
+            pnl = (mark - pos.entry_price) * pos.contracts * instrument.contract_size * mult
+            new_balance = portfolio_monitor._paper_balance + pnl
+            logger.info(
+                "SHUTDOWN CLOSE: %s %d contracts | entry=%.2f exit=%.2f | P&L=%.2f | balance %.2f → %.2f",
+                pos.direction.upper(), pos.contracts,
+                pos.entry_price, mark, pnl,
+                portfolio_monitor._paper_balance, new_balance,
+            )
+            portfolio_monitor._paper_balance = new_balance
+
+        # ── Persist final balance to .env ─────────────────────────────────────
+        _save_balance(portfolio_monitor._paper_balance)
+
+
+def _save_balance(balance: float) -> None:
+    """Rewrite PAPER_BALANCE in .env so the next run starts from where this one ended."""
+    import re
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        with open(env_path) as fh:
+            content = fh.read()
+        content = re.sub(
+            r"^PAPER_BALANCE=.*$",
+            f"PAPER_BALANCE={balance:.2f}",
+            content,
+            flags=re.MULTILINE,
+        )
+        with open(env_path, "w") as fh:
+            fh.write(content)
+        logger.info("Saved PAPER_BALANCE=%.2f to .env", balance)
+    except Exception as exc:
+        logger.warning("Could not save balance to .env: %s", exc)
 
 
 def _suppress_ws_cleanup(args: sys.UnraisableHookArgs) -> None:
