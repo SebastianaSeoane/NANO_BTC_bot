@@ -82,8 +82,8 @@ class MarketDataEngine:
         )
         # Use dict to deduplicate by start timestamp (Coinbase sends updates to in-progress candle)
         self._min1_buffer[bar.ts] = bar
-        if len(self._min1_buffer) >= 3:
-            # Take oldest 3 completed candles
+        if len(self._min1_buffer) >= 4:
+            # Wait for 4 entries so the oldest 3 are confirmed complete (4th proves they closed)
             sorted_bars = sorted(self._min1_buffer.values(), key=lambda c: c.ts)
             three = sorted_bars[:3]
             bar_3m = Candle(
@@ -106,6 +106,34 @@ class MarketDataEngine:
     def _maybe_mark_stale(self) -> None:
         if time.monotonic() - self._last_update_ts > _STALE_TIMEOUT_S:
             self.snapshot.is_stale = True
+
+    def get_state(self) -> dict:
+        return {
+            "candles_3m": [
+                {
+                    "ts": c.ts, "open": c.open, "high": c.high,
+                    "low": c.low, "close": c.close, "volume": c.volume,
+                }
+                for c in self.snapshot.candles_3m
+            ],
+            "min1_buffer": {
+                str(ts): {
+                    "ts": c.ts, "open": c.open, "high": c.high,
+                    "low": c.low, "close": c.close, "volume": c.volume,
+                }
+                for ts, c in self._min1_buffer.items()
+            },
+        }
+
+    def restore_state(self, state: dict) -> None:
+        self.snapshot.candles_3m = deque(
+            [Candle(**c) for c in state["candles_3m"]],
+            maxlen=self.snapshot.candles_3m.maxlen,
+        )
+        self._min1_buffer = {
+            int(ts): Candle(**c)
+            for ts, c in state["min1_buffer"].items()
+        }
 
     def _route(self, msg: dict) -> bool:
         channel = msg.get("channel", "")
@@ -148,7 +176,8 @@ class MarketDataEngine:
                 published = self._route(msg)
                 raw_queue.task_done()
                 if published and len(self.snapshot.candles_3m) >= 21:
-                    await feature_queue.put(self.snapshot)
+                    snap_copy = self.snapshot
+                    await feature_queue.put(snap_copy)
             except asyncio.TimeoutError:
                 self._maybe_mark_stale()
                 if self.snapshot.is_stale:

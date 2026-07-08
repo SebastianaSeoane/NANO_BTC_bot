@@ -42,9 +42,10 @@ def test_ticker_updates_mark_price():
     assert md.snapshot.mark_price == 50100.0
 
 
-def test_three_1m_candles_emits_3m_bar():
+def test_four_1m_candles_emits_3m_bar():
+    # 4th candle proves the first 3 are complete; emit triggers on 4th arrival
     md = MarketDataEngine()
-    for i in range(3):
+    for i in range(4):
         msg = {"channel": "candles", "sequence_num": i, "events": [
             {"type": "update", "candles": [
                 {"start": str(1_700_000_000 + i * 60),
@@ -63,9 +64,25 @@ def test_three_1m_candles_emits_3m_bar():
     assert bar.close == 50050.0
 
 
-def test_six_1m_candles_emits_two_3m_bars():
+def test_three_1m_candles_does_not_emit_3m_bar():
+    # 3 entries means the last is still in-progress; must wait for 4th
     md = MarketDataEngine()
-    for i in range(6):
+    for i in range(3):
+        msg = {"channel": "candles", "sequence_num": i, "events": [
+            {"type": "update", "candles": [
+                {"start": str(1_700_000_000 + i * 60),
+                 "open": "50000", "high": "50100", "low": "49900",
+                 "close": "50050", "volume": "1.0",
+                 "product_id": "BTC-PERP-INTX"}
+            ]}
+        ]}
+        md._route(msg)
+    assert len(md.snapshot.candles_3m) == 0
+
+
+def test_seven_1m_candles_emits_two_3m_bars():
+    md = MarketDataEngine()
+    for i in range(7):
         msg = {"channel": "candles", "sequence_num": i, "events": [
             {"type": "update", "candles": [
                 {"start": str(1_700_000_000 + i * 60),
@@ -97,3 +114,54 @@ def test_equity_source_injected():
         ]}
     ]})
     assert md.snapshot.equity == 12345.0
+
+
+def test_market_data_get_state_restore_state_roundtrip():
+    from market_data import MarketDataEngine
+    from models import Candle
+    from collections import deque
+
+    mde = MarketDataEngine()
+    c1 = Candle(ts=1720476000, open=62100.0, high=62200.0, low=62050.0, close=62150.0, volume=1.23)
+    c2 = Candle(ts=1720476180, open=62150.0, high=62250.0, low=62100.0, close=62200.0, volume=0.87)
+    mde.snapshot.candles_3m = deque([c1, c2], maxlen=500)
+    mde._min1_buffer = {
+        1720476360: Candle(ts=1720476360, open=62200.0, high=62210.0,
+                           low=62190.0, close=62205.0, volume=0.41)
+    }
+
+    state = mde.get_state()
+
+    mde2 = MarketDataEngine()
+    mde2.restore_state(state)
+
+    assert len(mde2.snapshot.candles_3m) == 2
+    assert mde2.snapshot.candles_3m[0].ts == 1720476000
+    assert mde2.snapshot.candles_3m[0].close == 62150.0
+    assert mde2.snapshot.candles_3m[1].close == 62200.0
+    assert 1720476360 in mde2._min1_buffer
+    assert mde2._min1_buffer[1720476360].volume == 0.41
+
+
+def test_market_data_restore_state_preserves_maxlen():
+    from market_data import MarketDataEngine
+
+    mde = MarketDataEngine()
+    mde.restore_state({"candles_3m": [], "min1_buffer": {}})
+    assert mde.snapshot.candles_3m.maxlen == 500
+
+
+def test_market_data_get_state_min1_buffer_keys_are_strings():
+    from market_data import MarketDataEngine
+    from models import Candle
+    import json
+
+    mde = MarketDataEngine()
+    mde._min1_buffer = {
+        1720476360: Candle(ts=1720476360, open=62200.0, high=62210.0,
+                           low=62190.0, close=62205.0, volume=0.41)
+    }
+    state = mde.get_state()
+    # Must be JSON-serialisable; dict keys must be strings
+    json.dumps(state)
+    assert "1720476360" in state["min1_buffer"]
