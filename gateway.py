@@ -152,13 +152,12 @@ class CoinbaseGateway:
         return None
 
     async def get_spot_price(self) -> float | None:
-        """Fetch the most recent BTC-USDC spot trade price.
+        """Fetch the BTC-USD spot price via the product ticker endpoint.
 
         Used by BasisMonitor for diagnostics only. Returns None on error.
-        The endpoint returns recent market trades; the first entry is the latest.
         """
         try:
-            data = await self._get("/market/market-trades?product_id=BTC-USD&limit=1")
+            data = await self._get("/products/BTC-USD/ticker")
             trades = data.get("trades", [])
             if trades:
                 return float(trades[0]["price"])
