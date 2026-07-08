@@ -4,9 +4,7 @@ identical market data and feature states across all three paths.
 """
 import asyncio
 import json
-import math
 import pytest
-from collections import deque
 
 from market_data import MarketDataEngine
 from feature_store import FeatureEngine
@@ -54,9 +52,8 @@ def _compute_features(mde: MarketDataEngine, fe: FeatureEngine):
 
 def test_get_state_restore_state_produces_identical_features():
     """After checkpoint restore, feature outputs must be bit-identical to the original."""
+    # Feed 70 candles to mde_a
     mde_a, fe_a = _feed_direct(70)
-    feats_a = _compute_features(mde_a, fe_a)
-    assert feats_a is not None, "Expected features after 70 candles"
 
     # Save state from both engines
     md_state = mde_a.get_state()
@@ -68,14 +65,22 @@ def test_get_state_restore_state_produces_identical_features():
     mde_b.restore_state(md_state)
     fe_b.restore_state(fe_state)
 
-    # Feed one more 1-min candle to both (does NOT emit a new 3m bar —
+    # Verify expected 3m bar count from 70 candles
+    assert len(mde_a.snapshot.candles_3m) == 23, (
+        f"Expected 23 3m bars after 70 candles, got {len(mde_a.snapshot.candles_3m)}"
+    )
+
+    # Feed one more 1-min candle to both symmetrically (does NOT emit a new 3m bar —
     # buffer was {69} after last emission at i=69; adding i=70 gives len=2)
     next_candle = _make_1m_candle(70)
-    mde_a._apply_candle(next_candle)
-    mde_b._apply_candle(next_candle)
 
+    mde_a._apply_candle(next_candle)
+    feats_a = _compute_features(mde_a, fe_a)
+    assert feats_a is not None, "Expected features after candle 71"
+
+    mde_b._apply_candle(next_candle)
     feats_b = _compute_features(mde_b, fe_b)
-    assert feats_b is not None
+    assert feats_b is not None, "Expected features after candle 71"
 
     assert abs(feats_a.atr_14 - feats_b.atr_14) < 1e-9, (
         f"ATR mismatch: {feats_a.atr_14} vs {feats_b.atr_14}"
