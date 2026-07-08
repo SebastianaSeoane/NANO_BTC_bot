@@ -1,0 +1,367 @@
+"""Tests for main.py Task-6 wiring: StartupManager + CheckpointManager integration."""
+from __future__ import annotations
+import asyncio
+import contextlib
+import hashlib
+import os
+import sys
+import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _get_main_source() -> str:
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
+    with open(path) as f:
+        return f.read()
+
+
+def _import_main():
+    sys.modules.pop("main", None)
+    import main as m
+    return m
+
+
+# ── Module-level constants ────────────────────────────────────────────────────
+
+def test_strategy_version_exists():
+    m = _import_main()
+    assert hasattr(m, "STRATEGY_VERSION")
+    assert m.STRATEGY_VERSION == "1.0"
+
+
+def test_strategy_version_is_string():
+    m = _import_main()
+    assert isinstance(m.STRATEGY_VERSION, str)
+
+
+# ── _config_hash ──────────────────────────────────────────────────────────────
+
+def test_config_hash_is_stable():
+    """Same config → same hash on repeated calls (deterministic)."""
+    m = _import_main()
+    config = MagicMock()
+    config.MAX_LEVERAGE = 3
+    config.DAILY_DRAWDOWN_LIMIT = 0.05
+    config.MAX_CONSECUTIVE_LOSSES = 3
+    assert m._config_hash(config) == m._config_hash(config)
+
+
+def test_config_hash_format():
+    """Hash starts with 'sha256:' and has exactly 16 hex chars appended."""
+    m = _import_main()
+    config = MagicMock()
+    config.MAX_LEVERAGE = 3
+    config.DAILY_DRAWDOWN_LIMIT = 0.05
+    config.MAX_CONSECUTIVE_LOSSES = 3
+    h = m._config_hash(config)
+    assert h.startswith("sha256:")
+    assert len(h) == len("sha256:") + 16
+
+
+def test_config_hash_matches_manual_computation():
+    """Hash value matches manual SHA-256 of the pipe-delimited config string."""
+    m = _import_main()
+    config = MagicMock()
+    config.MAX_LEVERAGE = 3
+    config.DAILY_DRAWDOWN_LIMIT = 0.05
+    config.MAX_CONSECUTIVE_LOSSES = 3
+    raw = f"{config.MAX_LEVERAGE}|{config.DAILY_DRAWDOWN_LIMIT}|{config.MAX_CONSECUTIVE_LOSSES}"
+    expected = "sha256:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
+    assert m._config_hash(config) == expected
+
+
+def test_config_hash_changes_with_different_leverage():
+    """Different leverage → different config hash."""
+    m = _import_main()
+    c1, c2 = MagicMock(), MagicMock()
+    c1.MAX_LEVERAGE = 3
+    c1.DAILY_DRAWDOWN_LIMIT = 0.05
+    c1.MAX_CONSECUTIVE_LOSSES = 3
+    c2.MAX_LEVERAGE = 5
+    c2.DAILY_DRAWDOWN_LIMIT = 0.05
+    c2.MAX_CONSECUTIVE_LOSSES = 3
+    assert m._config_hash(c1) != m._config_hash(c2)
+
+
+# ── Structural / source checks ────────────────────────────────────────────────
+
+def test_subscribe_after_startup_manager_run():
+    """gateway.subscribe(CHANNELS) must appear AFTER startup_mgr.run() in source."""
+    src = _get_main_source()
+    startup_idx = src.index("_startup_result = await startup_mgr.run()")
+    subscribe_idx = src.index("await gateway.subscribe(CHANNELS)")
+    assert startup_idx < subscribe_idx, (
+        "startup_mgr.run() must be called before gateway.subscribe()"
+    )
+
+
+def test_core_tasks_created_before_startup_manager():
+    """core_tasks list is created before StartupManager is instantiated."""
+    src = _get_main_source()
+    core_tasks_idx = src.index("core_tasks = [")
+    startup_mgr_idx = src.index("startup_mgr = StartupManager(")
+    assert core_tasks_idx < startup_mgr_idx, (
+        "core_tasks must be created before StartupManager is instantiated"
+    )
+
+
+def test_startup_manager_correct_keyword_args_in_source():
+    """StartupManager call uses the required keyword arguments."""
+    src = _get_main_source()
+    assert "active_contract=gateway.active_product_id" in src
+    assert "strategy_version=STRATEGY_VERSION" in src
+    assert "config_hash=_config_hash(config)" in src
+    assert "checkpoint_path=_checkpoint_path" in src
+
+
+def test_checkpoint_write_before_save_balance_in_source():
+    """CheckpointManager.write() appears in finally block before _save_balance()."""
+    src = _get_main_source()
+    assert "CheckpointManager(_checkpoint_path).write(" in src
+    ckpt_idx = src.index("CheckpointManager(_checkpoint_path).write(")
+    save_idx = src.index("_save_balance(")
+    assert ckpt_idx < save_idx, (
+        "Checkpoint write must happen before _save_balance() in the finally block"
+    )
+
+
+def test_stats_startup_key_present_in_source():
+    """dashboard_task sets stats['startup'] from _startup_result."""
+    src = _get_main_source()
+    assert 'stats["startup"]' in src
+    assert "_startup_result.source" in src
+    assert "_startup_result.bars_loaded" in src
+    assert "_startup_result.init_time_s" in src
+
+
+def test_checkpoint_manager_imported():
+    """CheckpointManager is importable from main."""
+    m = _import_main()
+    from checkpoint import CheckpointManager
+    assert hasattr(m, "CheckpointManager")
+    assert m.CheckpointManager is CheckpointManager
+
+
+def test_startup_manager_imported():
+    """StartupManager and StartupResult are importable from main."""
+    m = _import_main()
+    from startup_manager import StartupManager, StartupResult
+    assert hasattr(m, "StartupManager")
+    assert m.StartupManager is StartupManager
+
+
+# ── Integration: StartupManager called with correct args ──────────────────────
+
+def _make_main_patches(tmp_path, *, startup_mgr_cls=None, checkpoint_cls=None):
+    """Return a dict of patches to run main() briefly in a test."""
+    from startup_manager import StartupResult
+
+    startup_result = StartupResult(source="live", bars_loaded=0, init_time_s=0.01)
+
+    gateway_mock = MagicMock()
+    gateway_mock.connected = True
+    gateway_mock.raw_queue = asyncio.Queue()
+    gateway_mock.active_product_id = "BIT-31JUL26-CDE"
+    gateway_mock.run = AsyncMock(side_effect=asyncio.CancelledError)
+    gateway_mock.subscribe = AsyncMock()
+
+    pm_mock = MagicMock()
+    pm_mock.equity = 1000.0
+    pm_mock._daily_pnl = 0.0
+    pm_mock.daily_drawdown = 0.0
+    pm_mock._consecutive_losses = 0
+    pm_mock.halt = False
+    pm_mock._paper_balance = 1000.0
+    pm_mock.closed_trades = []
+    pm_mock.request_shutdown = MagicMock()
+
+    class _TestShutdown(Exception):
+        pass
+
+    async def _pm_run(*args, **kwargs):
+        # Raise a plain Exception so it is caught by main()'s
+        # `except (SystemExit, Exception)` and triggers the finally block.
+        raise _TestShutdown("test shutdown — exits gather")
+
+    pm_mock.run = _pm_run
+
+    mde_mock = MagicMock()
+    mde_mock.snapshot = MagicMock()
+    mde_mock.snapshot.mark_price = 0.0
+    mde_mock.snapshot.candles_3m = []
+    mde_mock.get_state = MagicMock(return_value={"candles_3m": [], "min1_buffer": {}})
+
+    async def _mde_run(*_args, **_kwargs):
+        await asyncio.sleep(9999)
+
+    mde_mock.run = _mde_run
+
+    fe_mock = MagicMock()
+    fe_mock.compute = MagicMock(return_value=None)
+    fe_mock.get_state = MagicMock(return_value={
+        "atr_value": None, "bandwidth_history": [],
+        "volume_history": [], "atr_history": [], "last_candle_ts": -1,
+    })
+
+    val_result = MagicMock()
+    val_result.passed = True
+    val_result.report = "OK"
+    val_result.active_symbol = "BIT-31JUL26-CDE"
+
+    if startup_mgr_cls is None:
+        sm_mock = MagicMock()
+        sm_mock.run = AsyncMock(return_value=startup_result)
+        startup_mgr_cls_to_use = MagicMock(return_value=sm_mock)
+    else:
+        startup_mgr_cls_to_use = startup_mgr_cls
+
+    if checkpoint_cls is None:
+        ckpt_instance = MagicMock()
+        checkpoint_cls_to_use = MagicMock(return_value=ckpt_instance)
+    else:
+        checkpoint_cls_to_use = checkpoint_cls
+
+    config_mock = MagicMock()
+    config_mock.LOG_DIR = str(tmp_path)
+    config_mock.LOG_RETAIN_DAYS = 7
+    config_mock.MAX_LEVERAGE = 3
+    config_mock.DAILY_DRAWDOWN_LIMIT = 0.05
+    config_mock.MAX_CONSECUTIVE_LOSSES = 3
+
+    iv_mock = MagicMock()
+    iv_mock.validate = AsyncMock(return_value=val_result)
+
+    cm_mock = MagicMock()
+    cm_mock.refresh_active_contract = AsyncMock(return_value="BIT-31JUL26-CDE")
+    cm_mock.active_symbol = "BIT-31JUL26-CDE"
+    cm_mock.days_to_expiry = 10
+    cm_mock.expiry_date = None
+    cm_mock.is_near_expiry = False
+    cm_mock.needs_rollover = False
+
+    return {
+        "gateway_mock": gateway_mock,
+        "pm_mock": pm_mock,
+        "mde_mock": mde_mock,
+        "fe_mock": fe_mock,
+        "val_result": val_result,
+        "startup_mgr_cls": startup_mgr_cls_to_use,
+        "checkpoint_cls": checkpoint_cls_to_use,
+        "config_mock": config_mock,
+        "iv_mock": iv_mock,
+        "cm_mock": cm_mock,
+    }
+
+
+async def _run_main_with_patches(mocks):
+    sys.modules.pop("main", None)
+    import main as m
+
+    patches = [
+        patch.object(m, "load_config", return_value=mocks["config_mock"]),
+        patch.object(m, "MetricsLogger"),
+        patch.object(m, "StructuredLogger"),
+        patch.object(m, "DiagnosticsCollector"),
+        patch.object(m, "ShadowTrader"),
+        patch.object(m, "DashboardServer"),
+        patch.object(m, "CoinbaseGateway", return_value=mocks["gateway_mock"]),
+        patch.object(m, "MarketDataEngine", return_value=mocks["mde_mock"]),
+        patch.object(m, "FeatureEngine", return_value=mocks["fe_mock"]),
+        patch.object(m, "ResearchEngine"),
+        patch.object(m, "SignalEngine"),
+        patch.object(m, "RiskManager"),
+        patch.object(m, "PerformanceTracker"),
+        patch.object(m, "PortfolioMonitor", return_value=mocks["pm_mock"]),
+        patch.object(m, "ExecutionEngine"),
+        patch.object(m, "ExecutionAnalytics"),
+        patch.object(m, "TradeManager"),
+        patch.object(m, "ExitManager"),
+        patch.object(m, "InstrumentValidator", return_value=mocks["iv_mock"]),
+        patch.object(m, "ContractManager", return_value=mocks["cm_mock"]),
+        patch.object(m, "ContractHealthMonitor"),
+        patch.object(m, "MarketStatusMonitor"),
+        patch.object(m, "BasisMonitor"),
+        patch.object(m, "StartupManager", mocks["startup_mgr_cls"]),
+        patch.object(m, "CheckpointManager", mocks["checkpoint_cls"]),
+        patch.object(m, "signal"),
+        patch.object(m, "_save_balance"),
+        # Patch os.makedirs so it doesn't actually create dirs
+        patch("os.makedirs"),
+    ]
+
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        try:
+            await m.main()
+        except (SystemExit, asyncio.CancelledError, Exception):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_startup_manager_called_with_correct_args(tmp_path):
+    """StartupManager must be instantiated with the right kwargs inside main()."""
+    captured: dict = {}
+
+    class CapturingStartupManager:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def run(self):
+            from startup_manager import StartupResult
+            return StartupResult(source="live", bars_loaded=0, init_time_s=0.0)
+
+    mocks = _make_main_patches(tmp_path, startup_mgr_cls=CapturingStartupManager)
+    await _run_main_with_patches(mocks)
+
+    assert captured.get("active_contract") == "BIT-31JUL26-CDE", (
+        f"active_contract mismatch: {captured}"
+    )
+    assert captured.get("strategy_version") == "1.0", (
+        f"strategy_version mismatch: {captured}"
+    )
+    ch = captured.get("config_hash", "")
+    assert ch.startswith("sha256:"), f"config_hash not sha256: {ch!r}"
+    assert "checkpoint_path" in captured, "checkpoint_path not passed to StartupManager"
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_written_on_shutdown(tmp_path):
+    """CheckpointManager.write() must be called during shutdown (finally block)."""
+    write_calls: list = []
+
+    class RecordingCheckpointManager:
+        def __init__(self, path: str):
+            self._path = path
+
+        def write(self, *args, **kwargs):
+            write_calls.append({"args": args, "kwargs": kwargs})
+
+    mocks = _make_main_patches(tmp_path, checkpoint_cls=RecordingCheckpointManager)
+    await _run_main_with_patches(mocks)
+
+    assert len(write_calls) >= 1, "CheckpointManager.write() was never called"
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_path_uses_log_dir(tmp_path):
+    """Checkpoint path should be inside config.LOG_DIR."""
+    checkpoint_paths: list[str] = []
+
+    class PathCapturingCheckpointManager:
+        def __init__(self, path: str):
+            checkpoint_paths.append(path)
+
+        def write(self, *args, **kwargs):
+            pass
+
+    mocks = _make_main_patches(tmp_path, checkpoint_cls=PathCapturingCheckpointManager)
+    await _run_main_with_patches(mocks)
+
+    assert len(checkpoint_paths) >= 1, "CheckpointManager was never instantiated"
+    assert str(tmp_path) in checkpoint_paths[-1], (
+        f"checkpoint path {checkpoint_paths[-1]!r} is not under LOG_DIR {tmp_path}"
+    )
+    assert "startup_checkpoint.json" in checkpoint_paths[-1]

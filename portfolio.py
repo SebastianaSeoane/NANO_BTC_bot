@@ -25,6 +25,7 @@ class PortfolioMonitor:
         self._last_latency_ms: float = 0.0
         self._execution_engine = None
         self._performance_tracker = None
+        self.closed_trades: list[TradeStats] = []
 
     # ------------------------------------------------------------------
     # Public properties
@@ -77,6 +78,7 @@ class PortfolioMonitor:
 
     def record_trade(self, trade_stats: TradeStats) -> None:
         """Update paper balance, daily PnL and consecutive losses based on trade outcome."""
+        self.closed_trades.append(trade_stats)
         pnl = trade_stats.pnl
         self._paper_balance += pnl
         self._daily_pnl += pnl

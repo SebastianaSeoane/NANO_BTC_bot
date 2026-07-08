@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import hashlib
 import logging
 import os
 import signal
@@ -32,6 +33,8 @@ from risk import RiskManager
 from shadow_trader import ShadowTrader
 from signal_engine import SignalEngine
 from trade_manager import TradeManager
+from checkpoint import CheckpointManager
+from startup_manager import StartupManager, StartupResult
 
 logging.basicConfig(
     level=logging.INFO,
@@ -47,6 +50,13 @@ CHANNELS = [
     "candles",
     "user",
 ]
+
+STRATEGY_VERSION = "1.0"
+
+
+def _config_hash(config) -> str:
+    raw = f"{config.MAX_LEVERAGE}|{config.DAILY_DRAWDOWN_LIMIT}|{config.MAX_CONSECUTIVE_LOSSES}"
+    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
 async def main() -> None:
@@ -151,8 +161,7 @@ async def main() -> None:
         gateway.active_product_id = fallback
         trade_manager._active_contract = fallback
 
-    await gateway.subscribe(CHANNELS)
-
+    # ── Monitors (created before warmup; used by closures below) ─────────────
     health_monitor = ContractHealthMonitor(contract_manager, metrics_queue)
     market_status_monitor = MarketStatusMonitor(gateway, contract_manager, metrics_queue)
     basis_monitor = BasisMonitor(
@@ -170,7 +179,7 @@ async def main() -> None:
 
     _last_features: list[object] = [None]   # latest FeatureSnapshot for adaptive trail
 
-    # ── Pipeline tasks ────────────────────────────────────────────────────────
+    # ── Core pipeline closures (defined before warmup for task creation) ──────
 
     async def demux_task() -> None:
         while True:
@@ -275,6 +284,39 @@ async def main() -> None:
             snap = market_data.snapshot
             if snap.mark_price > 0.0:
                 await trade_manager.update_trail(snap.mark_price, _last_features[0])
+
+    # ── Start core pipeline tasks so warmup candles are processed ─────────────
+    core_tasks = [
+        asyncio.create_task(demux_task()),
+        asyncio.create_task(market_data_task()),
+        asyncio.create_task(feature_task()),
+        asyncio.create_task(research_task()),
+        asyncio.create_task(signal_task()),
+        asyncio.create_task(exec_task()),
+        asyncio.create_task(trail_task()),
+    ]
+
+    # ── Startup warmup ────────────────────────────────────────────────────────
+    _checkpoint_path = os.path.join(config.LOG_DIR, "startup_checkpoint.json")
+    startup_mgr = StartupManager(
+        gateway=gateway,
+        market_data=market_data,
+        feature_engine=feature_engine,
+        active_contract=gateway.active_product_id,
+        strategy_version=STRATEGY_VERSION,
+        config_hash=_config_hash(config),
+        checkpoint_path=_checkpoint_path,
+    )
+    _startup_result = await startup_mgr.run()
+    logger.info(
+        "Startup complete: source=%s bars=%d init_time=%.2fs",
+        _startup_result.source, _startup_result.bars_loaded, _startup_result.init_time_s,
+    )
+
+    # ── Subscribe to live feed (AFTER warmup) ─────────────────────────────────
+    await gateway.subscribe(CHANNELS)
+
+    # ── Remaining tasks ───────────────────────────────────────────────────────
 
     async def rollover_task() -> None:
         """Check hourly whether the active contract needs rolling."""
@@ -426,17 +468,18 @@ async def main() -> None:
                 }
                 for t in performance_tracker.trades[-50:]
             ][::-1]   # newest first
+            stats["startup"] = {
+                "source":             _startup_result.source,
+                "bars_loaded":        _startup_result.bars_loaded,
+                "init_time_s":        round(_startup_result.init_time_s, 2),
+                "checkpoint_age_s":   round(_startup_result.checkpoint_age_s, 1)
+                                      if _startup_result.checkpoint_age_s is not None else None,
+                "warmup_bars_now":    len(market_data.snapshot.candles_3m),
+            }
             dashboard.update_stats(stats)
 
     # ── Launch ────────────────────────────────────────────────────────────────
-    tasks = [
-        asyncio.create_task(demux_task()),
-        asyncio.create_task(market_data_task()),
-        asyncio.create_task(feature_task()),
-        asyncio.create_task(research_task()),
-        asyncio.create_task(signal_task()),
-        asyncio.create_task(exec_task()),
-        asyncio.create_task(trail_task()),
+    tasks = core_tasks + [
         asyncio.create_task(rollover_task()),
         asyncio.create_task(health_task()),
         asyncio.create_task(market_status_task()),
@@ -459,6 +502,19 @@ async def main() -> None:
         for t in [*tasks, gw_task]:
             t.cancel()
         await asyncio.gather(*tasks, gw_task, return_exceptions=True)
+
+        # ── Write checkpoint for fast restart ────────────────────────────────
+        try:
+            CheckpointManager(_checkpoint_path).write(
+                market_data,
+                feature_engine,
+                gateway.active_product_id,
+                STRATEGY_VERSION,
+                _config_hash(config),
+            )
+            logger.info("Checkpoint written to %s", _checkpoint_path)
+        except Exception as exc:
+            logger.warning("Checkpoint write failed at shutdown: %s", exc)
 
         # ── Auto-close open position at shutdown ──────────────────────────────
         pos = execution_engine.open_position
