@@ -5,7 +5,7 @@ import logging
 import time
 from uuid import uuid4
 
-from models import PaperOrder, Position, Trade
+from models import ExecutionRecord, PaperOrder, Position, Trade
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,6 @@ class ExecutionEngine:
                     opened_at=time.monotonic(),
                 )
                 if self._analytics is not None:
-                    from models import ExecutionRecord
                     tick_size = self._instrument.tick_size if self._instrument is not None else 5.0
                     slippage_ticks = (fill_p - sized.entry_price) / tick_size
                     if sized.signal.direction == "short":

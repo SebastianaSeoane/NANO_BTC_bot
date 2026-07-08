@@ -33,7 +33,9 @@ class ExecutionAnalytics:
             return {
                 "total_fills": 0,
                 "avg_latency_ms": None,
+                "max_latency_ms": None,
                 "avg_slippage_ticks": None,
+                "max_slippage_ticks": None,
                 "maker_rate_pct": None,
             }
         latencies = [r.latency_ms for r in self.records]
