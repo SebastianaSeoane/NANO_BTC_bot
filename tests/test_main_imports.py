@@ -1,6 +1,5 @@
 """Smoke tests for main.py — verify imports and key wiring."""
 from __future__ import annotations
-import importlib
 import sys
 
 

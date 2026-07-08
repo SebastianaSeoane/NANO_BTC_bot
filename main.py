@@ -138,7 +138,6 @@ async def main() -> None:
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
-    _last_atr:      list[float]  = [200.0]
     _last_features: list[object] = [None]   # latest FeatureSnapshot for adaptive trail
 
     # ── Pipeline tasks ────────────────────────────────────────────────────────
@@ -161,7 +160,6 @@ async def main() -> None:
             features = feature_engine.compute(snapshot)
             feature_queue.task_done()
             if features is not None:
-                _last_atr[0]      = features.atr_14
                 _last_features[0] = features          # cache for adaptive trail
                 await research_queue.put(features)
 
