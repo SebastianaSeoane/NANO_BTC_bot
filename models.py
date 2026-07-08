@@ -152,11 +152,21 @@ class Position:
     stop: float
     tp1: float
     tp2: float
-    fsm_state: int       # 0=ENTERED 1=TP1_HIT 2=TRAILING 3=TP2_RESTING
+    fsm_state: int       # 0=ENTERED 1=TP1_HIT 2=TRAILING 3=TP2_RESTING 4=RUNNER
     opened_at: float
     stop_order_id: str | None = None
     tp1_order_id: str | None = None
     tp2_order_id: str | None = None
+    entry_signal: object | None = None   # SizedSignal — carried for trade analytics
+    # Exit management state (populated by TradeManager / ExitManager)
+    risk_dollars: float = 0.0              # total planned risk for R calculation
+    breakeven_activated: bool = False      # True once stop is at breakeven or better
+    peak_total_pnl: float = 0.0           # highest (realised + unrealised) seen
+    cumulative_realized_pnl: float = 0.0  # TP1 + TP2 partial close P&L
+    tp1_contracts: int = 0                # planned close count at TP1
+    tp2_contracts: int = 0                # planned close count at TP2
+    runner_contracts: int = 0             # contracts held after TP2 as runner
+    momentum_score_at_entry: float = 0.0  # momentum score used for scaling decision
 
 
 @dataclass
@@ -171,3 +181,27 @@ class TradeStats:
     fsm_exit_state: int
     ts: float
     is_maker: bool = True
+    # Signal context at entry
+    entry_score: float = 0.0
+    regime: str = ""
+    bandwidth_pct: float = 0.0
+    volume_pct: float = 0.0
+    ofi: float = 0.0
+    risk_dollars: float = 0.0
+    r_multiple: float = 0.0
+    exit_reason: str = ""
+
+
+@dataclass
+class ExecutionRecord:
+    """Per-fill execution quality record for post-trade analysis."""
+    signal_ts:      float   # signal generation timestamp (unix)
+    submit_ts:      float   # order submission timestamp (unix)
+    fill_ts:        float   # fill confirmation timestamp (unix)
+    expected_price: float   # target price from SizedSignal
+    fill_price:     float   # actual fill price
+    slippage_ticks: float   # positive = paid more (adverse); direction-adjusted
+    latency_ms:     float   # submit→fill milliseconds
+    is_maker:       bool    # True = limit order rested; False = taker/cross
+    direction:      str     # 'long' | 'short'
+    contracts:      int

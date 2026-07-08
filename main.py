@@ -21,6 +21,7 @@ from instrument import BIT_INSTRUMENT
 from instrument_validator import InstrumentValidator
 from market_data import MarketDataEngine
 from basis_monitor import BasisMonitor
+from execution_analytics import ExecutionAnalytics
 from market_status import MarketStatusMonitor
 from metrics import MetricsLogger
 from performance import PerformanceTracker
@@ -81,7 +82,9 @@ async def main() -> None:
 
     market_data.set_equity_source(lambda: portfolio_monitor.equity)
 
-    execution_engine = ExecutionEngine(config, metrics_queue)
+    execution_engine = ExecutionEngine(config, metrics_queue, instrument)
+    execution_analytics = ExecutionAnalytics()
+    execution_engine.set_execution_analytics(execution_analytics)
     portfolio_monitor.set_execution_engine(execution_engine)
 
     trade_manager = TradeManager(config, execution_engine, metrics_queue, instrument)
@@ -350,9 +353,10 @@ async def main() -> None:
                 if liq_price is not None:
                     pos_data["liq_price"] = round(liq_price, 2)
                 paper["position"] = pos_data
-            stats["paper"]        = paper
-            stats["perf"]         = performance_tracker.summary()
-            stats["exit_metrics"] = exit_manager.metrics.summary()
+            stats["paper"]               = paper
+            stats["perf"]                = performance_tracker.summary()
+            stats["exit_metrics"]        = exit_manager.metrics.summary()
+            stats["execution_analytics"] = execution_analytics.summary()
             stats["instrument"] = {
                 "symbol":           contract_manager.active_symbol,
                 "exchange":         instrument.exchange,

@@ -11,16 +11,22 @@ logger = logging.getLogger(__name__)
 
 
 class ExecutionEngine:
-    def __init__(self, config: "Config", metrics_queue: asyncio.Queue[dict]) -> None:
+    def __init__(self, config: "Config", metrics_queue: asyncio.Queue[dict], instrument=None) -> None:
         self._config = config
         self._metrics = metrics_queue
         self._trade_manager = None
+        self._instrument = instrument
+        self._analytics: object | None = None   # ExecutionAnalytics, set post-init
+        self._enter_ts: float = 0.0             # wall-clock time at entry submission
 
         self.open_position: Position | None = None
         self.paper_orders: dict[str, PaperOrder] = {}
 
     def set_trade_manager(self, tm: object) -> None:
         self._trade_manager = tm
+
+    def set_execution_analytics(self, analytics: object) -> None:
+        self._analytics = analytics
 
     async def place_limit(
         self,
@@ -75,7 +81,11 @@ class ExecutionEngine:
         return filled
 
     async def _enter(self, sized) -> None:
+        if self.open_position is not None:
+            logger.warning("_enter ignored: position already open")
+            return
         entry_price = sized.entry_price
+        self._enter_ts = time.time()
         t0 = time.monotonic()
         order_id = await self.place_limit(
             sized.signal.direction, entry_price, sized.contracts,
@@ -87,16 +97,37 @@ class ExecutionEngine:
             await asyncio.sleep(0.1)
             order = self.paper_orders.get(order_id)
             if order and order.status == "filled":
+                fill_p = order.fill_price or entry_price
                 self.open_position = Position(
                     direction=sized.signal.direction,
                     contracts=sized.contracts,
-                    entry_price=order.fill_price or entry_price,
+                    entry_price=fill_p,
                     stop=sized.initial_stop,
                     tp1=sized.tp1,
                     tp2=sized.tp2,
                     fsm_state=0,
                     opened_at=time.monotonic(),
                 )
+                if self._analytics is not None:
+                    from models import ExecutionRecord
+                    tick_size = self._instrument.tick_size if self._instrument is not None else 5.0
+                    slippage_ticks = (fill_p - sized.entry_price) / tick_size
+                    if sized.signal.direction == "short":
+                        slippage_ticks = -slippage_ticks
+                    fill_ts = time.time()
+                    rec = ExecutionRecord(
+                        signal_ts=sized.signal.timestamp,
+                        submit_ts=self._enter_ts,
+                        fill_ts=fill_ts,
+                        expected_price=sized.entry_price,
+                        fill_price=fill_p,
+                        slippage_ticks=slippage_ticks,
+                        latency_ms=(fill_ts - self._enter_ts) * 1000,
+                        is_maker=order.is_maker,
+                        direction=sized.signal.direction,
+                        contracts=sized.contracts,
+                    )
+                    self._analytics.record(rec)
                 if self._trade_manager is not None:
                     await self._trade_manager.on_entry(sized, self.open_position)
                 return
