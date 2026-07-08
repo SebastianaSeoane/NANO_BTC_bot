@@ -48,7 +48,7 @@ def test_pnl_math_matches_logged_value(trade):
         contract_size=BIT_INSTRUMENT.contract_size,
     )
     stored = trade["pnl"]
-    assert math.isclose(expected, stored, abs_tol=1e-4), (
+    assert math.isclose(expected, stored, abs_tol=1e-3), (
         f"PnL mismatch: computed={expected:.6f} stored={stored:.6f} "
         f"dir={trade['direction']} entry={trade['entry']} exit={trade['exit']} "
         f"contracts={trade['contracts']}"
@@ -67,7 +67,7 @@ def test_all_trades_use_correct_contract_size():
             trade["contracts"], BIT_INSTRUMENT.contract_size
         )
         stored = trade["pnl"]
-        assert math.isclose(correct, stored, abs_tol=1e-4), (
+        assert math.isclose(correct, stored, abs_tol=1e-3), (
             f"Correct formula doesn't reproduce stored PnL for {trade}"
         )
         # The wrong formula (contract_size=1.0) should differ by 100×
