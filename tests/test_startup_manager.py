@@ -94,7 +94,8 @@ async def test_preload_injects_messages_into_raw_queue():
     rest_candles = _make_candles(3)
     mgr, market_data, gateway = _make_mgr(rest_candles=rest_candles)
     # Don't fill candles → _wait_for_warmup times out → _preload returns False
-    await mgr._preload()
+    with patch.object(mgr, "_wait_for_warmup", new=AsyncMock(return_value=False)):
+        await mgr._preload()
     # All 3 candles injected as WS-format messages
     assert gateway.raw_queue.qsize() == 3
     msg = await gateway.raw_queue.get()
@@ -108,7 +109,8 @@ async def test_preload_candles_sorted_oldest_first():
     # REST may return newest-first; confirm we sort before injecting
     rest_candles = _make_candles(5)[::-1]  # reversed (newest-first)
     mgr, market_data, gateway = _make_mgr(rest_candles=rest_candles)
-    await mgr._preload()
+    with patch.object(mgr, "_wait_for_warmup", new=AsyncMock(return_value=False)):
+        await mgr._preload()
     msgs = []
     while not gateway.raw_queue.empty():
         msgs.append(await gateway.raw_queue.get())
