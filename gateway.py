@@ -24,6 +24,7 @@ class CoinbaseGateway:
         self.last_heartbeat_ts: float = time.monotonic()
         self.last_roundtrip_ms: float = 0.0
         self.connected: bool = False
+        self.active_product_id: str = config.SYMBOL  # ContractManager sets this on rollover
 
         self._config = config
         self._metrics_queue = metrics_queue
@@ -58,7 +59,7 @@ class CoinbaseGateway:
     def _build_subscribe_msg(self, channel: str) -> dict:
         msg: dict = {
             "type": "subscribe",
-            "product_ids": [self._config.SYMBOL],
+            "product_ids": [self.active_product_id],
             "channel": channel,
             "jwt": self._build_jwt(),
         }
@@ -72,15 +73,67 @@ class CoinbaseGateway:
             for ch in channels:
                 await self._ws.send(json.dumps(self._build_subscribe_msg(ch)))
 
-    async def get_product(self) -> dict:
+    async def _get(self, path: str) -> dict:
         async with httpx.AsyncClient() as client:
             resp = await client.get(
-                f"{REST_URL}/products/{self._config.SYMBOL}",
+                f"{REST_URL}{path}",
                 headers={"Authorization": f"Bearer {self._build_jwt()}"},
                 timeout=10.0,
             )
             resp.raise_for_status()
             return resp.json()
+
+    async def get_product(self) -> dict:
+        return await self._get(f"/products/{self._config.SYMBOL}")
+
+    async def get_intx_portfolio_uuid(self) -> str | None:
+        """Return the INTX portfolio UUID, or None if not found."""
+        try:
+            data = await self._get("/portfolios")
+            for p in data.get("portfolios", []):
+                if p.get("type") == "INTX":
+                    return p["uuid"]
+        except Exception as exc:
+            logger.warning("get_intx_portfolio_uuid failed: %s", exc)
+        return None
+
+    async def get_perpetuals_position(self, portfolio_uuid: str, symbol: str) -> dict | None:
+        """Fetch live position data from Coinbase. Returns None on any error."""
+        try:
+            data = await self._get(f"/intx/positions/{portfolio_uuid}/{symbol}")
+            return data.get("position")
+        except Exception as exc:
+            logger.debug("get_perpetuals_position failed: %s", exc)
+        return None
+
+    async def get_bit_contracts(self) -> list[dict]:
+        """Return available BIT futures products from Coinbase.
+
+        Calls the products endpoint filtered to FUTURE type and returns only
+        products whose symbol starts with "BIT". Used by ContractManager to
+        discover the front-month contract for rollover.
+        Returns an empty list on any error.
+        """
+        try:
+            data = await self._get("/products?product_type=FUTURE")
+            products = data.get("products", [])
+            return [p for p in products if p.get("product_id", "").startswith("BIT")]
+        except Exception as exc:
+            logger.debug("get_bit_contracts failed: %s", exc)
+        return []
+
+    async def get_futures_position(self, symbol: str) -> dict | None:
+        """Fetch live futures position from Coinbase Derivatives.
+
+        Uses the Coinbase Advanced Trade futures positions endpoint.
+        Returns None on any error (paper trading continues without live position data).
+        """
+        try:
+            data = await self._get(f"/futures/positions/{symbol}")
+            return data.get("position")
+        except Exception as exc:
+            logger.debug("get_futures_position failed: %s", exc)
+        return None
 
     def _dispatch(self, msg: dict) -> None:
         if msg.get("channel") == "heartbeats":

@@ -80,3 +80,85 @@ def test_non_heartbeat_goes_to_raw_queue():
     gw = CoinbaseGateway(_make_config(), asyncio.Queue())
     gw._dispatch({"channel": "ticker", "events": [{"tickers": []}]})
     assert not gw.raw_queue.empty()
+
+
+def test_gateway_has_active_product_id():
+    """active_product_id defaults to config.SYMBOL and can be overridden."""
+    import asyncio
+    from gateway import CoinbaseGateway
+    cfg = _make_config()
+    cfg.SYMBOL = "BIT-25JUL25"
+    gw = CoinbaseGateway(cfg, asyncio.Queue())
+    assert gw.active_product_id == "BIT-25JUL25"
+    # Can be overridden by ContractManager on rollover
+    gw.active_product_id = "BIT-29AUG25"
+    assert gw.active_product_id == "BIT-29AUG25"
+
+
+def test_subscribe_uses_active_product_id():
+    """_build_subscribe_msg uses active_product_id, not config.SYMBOL."""
+    import asyncio
+    from gateway import CoinbaseGateway
+    cfg = _make_config()
+    cfg.SYMBOL = "BIT-25JUL25"
+    gw = CoinbaseGateway(cfg, asyncio.Queue())
+    gw.active_product_id = "BIT-29AUG25"  # override
+    msg = gw._build_subscribe_msg("ticker")
+    assert msg["product_ids"] == ["BIT-29AUG25"]
+
+
+@pytest.mark.asyncio
+async def test_get_bit_contracts_returns_filtered_list():
+    """get_bit_contracts() returns only BIT products from the futures endpoint."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    fake_products = [
+        {"product_id": "BIT-25JUL25", "product_type": "FUTURE"},
+        {"product_id": "BIT-29AUG25", "product_type": "FUTURE"},
+        {"product_id": "ETH-25JUL25", "product_type": "FUTURE"},
+    ]
+    gw._get = AsyncMock(return_value={"products": fake_products})
+    result = await gw.get_bit_contracts()
+    assert len(result) == 2
+    assert all(p["product_id"].startswith("BIT") for p in result)
+    gw._get.assert_called_once_with("/products?product_type=FUTURE")
+
+
+@pytest.mark.asyncio
+async def test_get_bit_contracts_returns_empty_on_error():
+    """get_bit_contracts() returns [] when the REST call fails."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    gw._get = AsyncMock(side_effect=Exception("network error"))
+    result = await gw.get_bit_contracts()
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_get_futures_position_returns_position():
+    """get_futures_position() returns the position dict from the endpoint."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    fake_position = {"symbol": "BIT-25JUL25", "qty": "1", "side": "LONG"}
+    gw._get = AsyncMock(return_value={"position": fake_position})
+    result = await gw.get_futures_position("BIT-25JUL25")
+    assert result == fake_position
+    gw._get.assert_called_once_with("/futures/positions/BIT-25JUL25")
+
+
+@pytest.mark.asyncio
+async def test_get_futures_position_returns_none_on_error():
+    """get_futures_position() returns None when the REST call fails."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    gw._get = AsyncMock(side_effect=Exception("timeout"))
+    result = await gw.get_futures_position("BIT-25JUL25")
+    assert result is None
