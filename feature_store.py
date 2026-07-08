@@ -27,6 +27,7 @@ class FeatureEngine:
         self._atr_history: deque[float] = deque(maxlen=500)
         self._volume_history: deque[float] = deque(maxlen=500)
         self._prev_atr: float | None = None
+        self._last_candle_ts: int = -1  # guards per-bar history updates
         self._vwap_cum_pv: float = 0.0
         self._vwap_cum_vol: float = 0.0
         self._vwap_reset_date: str = ""
@@ -40,7 +41,7 @@ class FeatureEngine:
         std = _std(closes)
         return mid + 2 * std, mid, mid - 2 * std
 
-    def _wilder_atr(self, candles: list) -> float:
+    def _wilder_atr(self, candles: list, update: bool = True) -> float:
         period = 14
         if self._prev_atr is None:
             trs = []
@@ -48,11 +49,33 @@ class FeatureEngine:
                 h, l, pc = candles[i].high, candles[i].low, candles[i - 1].close
                 trs.append(max(h - l, abs(h - pc), abs(l - pc)))
             self._prev_atr = sum(trs) / len(trs) if trs else 0.0
-        else:
+        elif update:
             c, pc = candles[-1], candles[-2].close
             tr = max(c.high - c.low, abs(c.high - pc), abs(c.low - pc))
             self._prev_atr = self._prev_atr * (13 / 14) + tr * (1 / 14)
         return self._prev_atr
+
+    def _seed_histories(self, candles: list) -> None:
+        """Populate histories from all bars in the initial warm-up snapshot.
+
+        Without this, the batch of ~100 historical 3m bars sent by Coinbase on
+        connect would only contribute one entry to each history deque (the last
+        bar), leaving percentile ranks stuck at 0 until 500 live bars accumulate.
+        """
+        self._prev_atr = None  # reset so Wilder's smoother starts fresh
+        for i in range(1, len(candles)):
+            sub = candles[: i + 1]
+            # Advance Wilder's ATR one step per bar
+            atr = self._wilder_atr(sub, update=True)
+            if i < 19:
+                continue  # need 20 bars for a valid Bollinger Band
+            bb_u, bb_m, bb_l = self._bollinger(sub)
+            bw = (bb_u - bb_l) / bb_m if bb_m > 0 else 0.0
+            self._bandwidth_history.append(bw)
+            self._volume_history.append(sub[-1].volume)
+            self._atr_history.append(atr)
+        # _prev_atr is now correctly seeded at candles[-1]; subsequent calls
+        # with update=False will return this value without re-advancing.
 
     def _update_vwap(self, trades: list[Trade]) -> float:
         today = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -77,6 +100,28 @@ class FeatureEngine:
             return 0.0
         poc_bucket = max(self._volume_profile, key=self._volume_profile.__getitem__)
         return float(poc_bucket)
+
+    def get_state(self) -> dict:
+        return {
+            "atr_value": self._prev_atr,
+            "bandwidth_history": list(self._bandwidth_history),
+            "volume_history": list(self._volume_history),
+            "atr_history": list(self._atr_history),
+            "last_candle_ts": self._last_candle_ts,
+        }
+
+    def restore_state(self, state: dict) -> None:
+        self._prev_atr = state["atr_value"]
+        self._bandwidth_history = deque(
+            state["bandwidth_history"], maxlen=self._bandwidth_history.maxlen
+        )
+        self._volume_history = deque(
+            state["volume_history"], maxlen=self._volume_history.maxlen
+        )
+        self._atr_history = deque(
+            state["atr_history"], maxlen=self._atr_history.maxlen
+        )
+        self._last_candle_ts = state["last_candle_ts"]
 
     def compute(self, snapshot: MarketSnapshot) -> FeatureSnapshot | None:
         if len(snapshot.candles_3m) < 20:
@@ -126,13 +171,31 @@ class FeatureEngine:
         # ── Bollinger Bands ──────────────────────────────────────────────────
         bb_upper, bb_mid, bb_lower = self._bollinger(candles)
         bandwidth = (bb_upper - bb_lower) / bb_mid if bb_mid > 0 else 0.0
-        self._bandwidth_history.append(bandwidth)
-        bandwidth_percentile = _percentile_rank(bandwidth, self._bandwidth_history)
 
         # ── ATR-14 (Wilder) ──────────────────────────────────────────────────
-        atr_14 = self._wilder_atr(candles)
-        self._atr_history.append(atr_14)
-        atr_percentile = _percentile_rank(atr_14, self._atr_history)
+        # Volume / ATR / bandwidth histories must update at most once per 3m bar,
+        # not on every tick. Otherwise the same value floods the deque and all
+        # percentile ranks collapse to 0.0 (nothing is strictly < the repeated value).
+        last_vol = candles[-1].volume
+        new_bar = candles[-1].ts != self._last_candle_ts
+        if new_bar:
+            self._last_candle_ts = candles[-1].ts
+            if not self._bandwidth_history:
+                # First compute: seed all three histories from every historical bar
+                self._seed_histories(candles)
+                # _prev_atr already advanced through all bars by _seed_histories
+                atr_14 = self._wilder_atr(candles, update=False)
+            else:
+                self._bandwidth_history.append(bandwidth)
+                self._volume_history.append(last_vol)
+                atr_14 = self._wilder_atr(candles, update=True)
+                self._atr_history.append(atr_14)
+        else:
+            atr_14 = self._wilder_atr(candles, update=False)
+
+        bandwidth_percentile = _percentile_rank(bandwidth, self._bandwidth_history)
+        atr_percentile      = _percentile_rank(atr_14, self._atr_history)
+        volume_percentile   = _percentile_rank(last_vol, self._volume_history)
 
         # ── Realized vol (20 bars, annualized at 3-min bars) ─────────────────
         if len(candles) >= 21:
@@ -144,11 +207,6 @@ class FeatureEngine:
             realized_vol_20 = _std(log_returns) * math.sqrt(105120)
         else:
             realized_vol_20 = 0.0
-
-        # ── Volume percentile ────────────────────────────────────────────────
-        last_vol = candles[-1].volume
-        self._volume_history.append(last_vol)
-        volume_percentile = _percentile_rank(last_vol, self._volume_history)
 
         # ── VWAP + Volume Profile ────────────────────────────────────────────
         vwap = self._update_vwap(new_trades)

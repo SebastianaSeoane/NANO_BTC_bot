@@ -140,3 +140,58 @@ def test_poc_price_is_float():
     result = fe.compute(snap)
     assert result is not None
     assert isinstance(result.poc_price, float)
+
+
+def test_feature_engine_get_state_restore_state_roundtrip():
+    from feature_store import FeatureEngine
+    from collections import deque
+
+    fe = FeatureEngine()
+    fe._prev_atr = 182.4
+    fe._bandwidth_history = deque([0.021, 0.019], maxlen=500)
+    fe._volume_history = deque([1.2, 0.8], maxlen=500)
+    fe._atr_history = deque([180.1, 181.3], maxlen=500)
+    fe._last_candle_ts = 1720476000
+
+    state = fe.get_state()
+    assert state["atr_value"] == 182.4
+    assert state["bandwidth_history"] == [0.021, 0.019]
+    assert state["last_candle_ts"] == 1720476000
+
+    fe2 = FeatureEngine()
+    fe2.restore_state(state)
+    assert fe2._prev_atr == 182.4
+    assert list(fe2._bandwidth_history) == [0.021, 0.019]
+    assert list(fe2._volume_history) == [1.2, 0.8]
+    assert list(fe2._atr_history) == [180.1, 181.3]
+    assert fe2._last_candle_ts == 1720476000
+
+
+def test_feature_engine_restore_state_preserves_maxlen():
+    from feature_store import FeatureEngine
+
+    fe = FeatureEngine()
+    state = {
+        "atr_value": None,
+        "bandwidth_history": list(range(10)),
+        "volume_history": list(range(10)),
+        "atr_history": list(range(10)),
+        "last_candle_ts": 0,
+    }
+    fe.restore_state(state)
+    assert fe._bandwidth_history.maxlen == 500
+    assert fe._volume_history.maxlen == 500
+    assert fe._atr_history.maxlen == 500
+
+
+def test_feature_engine_get_state_returns_lists_not_deques():
+    from feature_store import FeatureEngine
+    import json
+
+    fe = FeatureEngine()
+    fe._prev_atr = 100.0
+    state = fe.get_state()
+    # Must be JSON-serialisable (list, not deque)
+    serialised = json.dumps(state)
+    assert serialised  # no TypeError
+    assert isinstance(state["bandwidth_history"], list)
