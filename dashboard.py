@@ -393,6 +393,8 @@ async function refresh() {
         <div class="shadow-stat"><div class="sv">$${inst.tick_size.toFixed(2)}</div><div class="sl">Tick Size</div></div>
         <div class="shadow-stat"><div class="sv">${inst.contract_size} BTC</div><div class="sl">Contract</div></div>
         <div class="shadow-stat"><div class="sv">$${inst.tick_value.toFixed(2)}</div><div class="sl">Tick Value</div></div>
+        <div class="shadow-stat"><div class="sv">${inst.settlement}</div><div class="sl">Settlement</div></div>
+        <div class="shadow-stat"><div class="sv">${inst.has_funding ? 'Yes' : 'No'}</div><div class="sl">Funding</div></div>
         <div class="shadow-stat"><div class="sv">${inst.exchange}</div><div class="sl">Exchange</div></div>
       `;
     }
