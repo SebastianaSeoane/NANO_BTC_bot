@@ -135,6 +135,20 @@ class CoinbaseGateway:
             logger.debug("get_futures_position failed: %s", exc)
         return None
 
+    async def get_product_status(self, symbol: str) -> dict | None:
+        """Fetch live product status from Coinbase.
+
+        Returns the product dict with keys: product_id, status,
+        trading_disabled, cancel_only, is_disabled.
+        Returns None on any error.
+        """
+        try:
+            data = await self._get(f"/products/{symbol}")
+            return data.get("product") or data  # API may return flat dict
+        except Exception as exc:
+            logger.debug("get_product_status(%s) failed: %s", symbol, exc)
+        return None
+
     def _dispatch(self, msg: dict) -> None:
         if msg.get("channel") == "heartbeats":
             self.last_heartbeat_ts = time.monotonic()

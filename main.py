@@ -20,6 +20,7 @@ from gateway import CoinbaseGateway
 from instrument import BIT_INSTRUMENT
 from instrument_validator import InstrumentValidator
 from market_data import MarketDataEngine
+from market_status import MarketStatusMonitor
 from metrics import MetricsLogger
 from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
@@ -144,6 +145,7 @@ async def main() -> None:
     await gateway.subscribe(CHANNELS)
 
     health_monitor = ContractHealthMonitor(contract_manager, metrics_queue)
+    market_status_monitor = MarketStatusMonitor(gateway, contract_manager, metrics_queue)
 
     # ── Signal handlers ───────────────────────────────────────────────────────
     def _handle_shutdown(sig_num, frame):  # type: ignore[type-arg]
@@ -206,13 +208,10 @@ async def main() -> None:
                 diag_queue=diag_queue,
             )
             if sig is not None:
-                if contract_manager.is_near_expiry:
-                    logger.info(
-                        "Signal blocked: %s near expiry (%d days)",
-                        contract_manager.active_symbol,
-                        contract_manager.days_to_expiry,
-                    )
-                    await metrics_queue.put({"event": "signal_blocked_near_expiry", "ts": time.time()})
+                if contract_manager.is_near_expiry or not market_status_monitor.trading_available:
+                    reason = "near_expiry" if contract_manager.is_near_expiry else "market_halted"
+                    logger.info("Signal blocked: %s (%s)", contract_manager.active_symbol, reason)
+                    await metrics_queue.put({"event": f"signal_blocked_{reason}", "ts": time.time()})
                 else:
                     sized = risk_manager.size(
                         sig,
@@ -276,6 +275,9 @@ async def main() -> None:
 
     async def health_task() -> None:
         await health_monitor.run()
+
+    async def market_status_task() -> None:
+        await market_status_monitor.run()
 
     async def perf_task() -> None:
         while True:
@@ -388,6 +390,7 @@ async def main() -> None:
         asyncio.create_task(trail_task()),
         asyncio.create_task(rollover_task()),
         asyncio.create_task(health_task()),
+        asyncio.create_task(market_status_task()),
         asyncio.create_task(perf_task()),
         asyncio.create_task(portfolio_monitor.run(
             lambda: market_data.snapshot, gateway, execution_engine, metrics_queue,
