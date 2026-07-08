@@ -119,12 +119,18 @@ def test_bit_funding_filter_bypassed():
     res_engine = ResearchEngine(has_funding=False)
     result = res_engine.analyse(_feature(funding_rate=0.001))  # very high positive funding
 
-    # With has_funding=False: evaluate should NOT block based on funding alone
-    # (may still reject for score/conditions, which is fine)
+    # fund_score=50.0 (neutral) — verify long_score is positive and unaffected
+    assert result.long_score > 0, "long_score must be positive with neutral funding"
+
+    # With has_funding=False, funding gate is bypassed.
+    # The feature set has OFI=80, delta_vol=200, aggressive_buy_pct=0.75 — strong long
+    # but funding_rate=0.001 > MAX_FUNDING_LONG=0.0001, which would block a long
+    # when has_funding=True. With has_funding=False the gate is skipped.
     sig = sig_engine.evaluate(result, open_position=None)
-    # We don't assert sig is not None (score filters may still block)
-    # We assert that the evaluation didn't raise an error
-    # The key is that funding_rate=0.001 alone does NOT cause rejection
+    assert sig is not None, (
+        "Long signal must not be blocked by funding_rate=0.001 when has_funding=False"
+    )
+    assert sig.direction == "long", "Bullish feature set should produce long signal"
 
 
 # ── ContractManager blocks entry near expiry ─────────────────────────────────
