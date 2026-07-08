@@ -7,6 +7,7 @@ import sys
 import time
 
 from config import load_config
+from contract_health import ContractHealthMonitor
 from contract_manager import ContractManager
 from dashboard import DashboardServer
 from diagnostics import DiagnosticsCollector
@@ -142,6 +143,8 @@ async def main() -> None:
 
     await gateway.subscribe(CHANNELS)
 
+    health_monitor = ContractHealthMonitor(contract_manager, metrics_queue)
+
     # ── Signal handlers ───────────────────────────────────────────────────────
     def _handle_shutdown(sig_num, frame):  # type: ignore[type-arg]
         logger.info("Received signal %s — requesting shutdown", sig_num)
@@ -271,6 +274,9 @@ async def main() -> None:
                     trade_manager.open_position = None
                 # handle_rollover already re-subscribed; no second subscribe needed
 
+    async def health_task() -> None:
+        await health_monitor.run()
+
     async def perf_task() -> None:
         while True:
             await asyncio.sleep(300.0)
@@ -381,6 +387,7 @@ async def main() -> None:
         asyncio.create_task(exec_task()),
         asyncio.create_task(trail_task()),
         asyncio.create_task(rollover_task()),
+        asyncio.create_task(health_task()),
         asyncio.create_task(perf_task()),
         asyncio.create_task(portfolio_monitor.run(
             lambda: market_data.snapshot, gateway, execution_engine, metrics_queue,
