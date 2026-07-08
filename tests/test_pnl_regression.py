@@ -4,7 +4,7 @@ PnL regression suite.
 
 Verifies that the P&L math in the current codebase produces results
 that match the 22 live paper trades recorded in logs/trades.jsonl.
-Tolerance is 1e-4 USD (4 decimal places) — small differences from
+Tolerance is 1e-3 USD (3 decimal places) — small differences from
 floating-point representation are acceptable.
 """
 from __future__ import annotations
