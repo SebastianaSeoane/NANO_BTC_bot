@@ -57,10 +57,10 @@ class InstrumentValidator:
                 cancel_only = active_product.get("cancel_only", False)
                 is_disabled = active_product.get("is_disabled", False)
                 trading_enabled = not disabled and not cancel_only and not is_disabled
-                status_detail = "YES" if trading_enabled else f"BLOCKED (trading_disabled={disabled} cancel_only={cancel_only})"
+                status_detail = "YES" if trading_enabled else f"BLOCKED (trading_disabled={disabled} cancel_only={cancel_only} is_disabled={is_disabled})"
                 checks.append(("trading_enabled", trading_enabled, status_detail))
 
-                # 4. Expiry date (informational — ContractManager owns front-month selection)
+                # 4. Expiry date — hard failure if contract is expired
                 details = active_product.get("future_product_details") or {}
                 expiry_raw = details.get("contract_expiry", "")
                 if expiry_raw:
@@ -68,12 +68,12 @@ class InstrumentValidator:
                         expiry_dt = datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
                         expiry_str = expiry_dt.strftime("%Y-%m-%d")
                         days_left = (expiry_dt - datetime.now(timezone.utc)).days
-                        if days_left < 0:
-                            logger.warning(
-                                "Contract %s expired %d day(s) ago — ContractManager should refresh",
-                                active_symbol, -days_left,
-                            )
-                        # Not added to checks — expiry management is ContractManager's job
+                        expiry_detail = (
+                            f"{expiry_str} ({days_left}d left)"
+                            if days_left >= 0
+                            else f"{expiry_str} (EXPIRED {-days_left}d ago)"
+                        )
+                        checks.append(("expiry_date", days_left >= 0, expiry_detail))
                     except ValueError:
                         logger.warning("Unparseable contract_expiry: %s", expiry_raw)
 

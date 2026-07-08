@@ -127,7 +127,7 @@ async def main() -> None:
     # Active contract resolved by ContractManager from the Coinbase API
     contract_manager = ContractManager(instrument)
     try:
-        active_symbol = val_result.active_symbol or await contract_manager.refresh_active_contract(gateway)
+        active_symbol = await contract_manager.refresh_active_contract(gateway)
         gateway.active_product_id = active_symbol
         logger.info(
             "Active contract: %s  expiry=%s  days_to_expiry=%d",
@@ -136,7 +136,9 @@ async def main() -> None:
             contract_manager.days_to_expiry,
         )
     except Exception as exc:
-        logger.warning("ContractManager refresh failed (%s) — using base symbol", exc)
+        fallback = val_result.active_symbol or instrument.symbol_base
+        logger.warning("ContractManager refresh failed (%s) — using %s as fallback", exc, fallback)
+        gateway.active_product_id = fallback
 
     await gateway.subscribe(CHANNELS)
 
