@@ -1,6 +1,5 @@
 # contract_manager.py
 from __future__ import annotations
-import asyncio
 import logging
 import re
 import datetime as dt_mod
@@ -56,7 +55,7 @@ class ContractManager:
         """True when ≤ 2 calendar days remain — new entries are blocked."""
         if self.expiry_date is None:
             return False
-        return 0 <= self.days_to_expiry <= _NEAR_EXPIRY_DAYS
+        return self.days_to_expiry <= _NEAR_EXPIRY_DAYS
 
     @property
     def needs_rollover(self) -> bool:

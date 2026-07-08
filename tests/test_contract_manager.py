@@ -122,3 +122,57 @@ def test_refresh_falls_back_on_api_error():
     # Falls back to computed front month — must still be a valid BIT symbol
     assert result.startswith("BIT-")
     assert len(result) > 4
+
+
+def test_handle_rollover_closes_position_and_updates_symbol():
+    """handle_rollover closes the open position and switches to the next contract."""
+    import asyncio
+    import datetime as dt_mod
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock, MagicMock
+    from instrument import BIT_INSTRUMENT
+    from contract_manager import ContractManager
+
+    cm = ContractManager(BIT_INSTRUMENT)
+
+    # Simulate an expired contract
+    cm._set_active("BIT-25JUL25")
+    cm.expiry_date = datetime.now(timezone.utc) - dt_mod.timedelta(days=1)
+
+    # Mock gateway
+    gateway = MagicMock()
+    gateway._channels = ["level2", "ticker"]
+    gateway.subscribe = AsyncMock()
+    near_date = datetime.now(timezone.utc) + dt_mod.timedelta(days=30)
+    new_sym = f"BIT-{near_date.day:02d}{near_date.strftime('%b').upper()}{near_date.strftime('%y')}"
+    gateway._get = AsyncMock(return_value={
+        "products": [{"product_id": new_sym, "product_type": "FUTURE"}]
+    })
+
+    # Mock execution engine with an open position
+    exec_eng = MagicMock()
+    exec_eng.open_position = MagicMock()
+    exec_eng.open_position.direction = "long"
+    exec_eng.open_position.contracts = 5
+    exec_eng.open_position.entry_price = 60_000.0
+    exec_eng.cancel_all = AsyncMock()
+
+    # Mock market snapshot
+    snapshot = MagicMock()
+    snapshot.mark_price = 62_000.0
+
+    asyncio.run(cm.handle_rollover(gateway, exec_eng, snapshot))
+
+    # Position should be closed
+    assert exec_eng.open_position is None
+    exec_eng.cancel_all.assert_called_once()
+
+    # Gateway should have been re-subscribed
+    gateway.subscribe.assert_called_once()
+
+    # Active symbol should have changed to the new contract
+    assert cm.active_symbol != "BIT-25JUL25"
+    assert cm.active_symbol.startswith("BIT-")
+
+    # active_product_id should be set on gateway (consumed by Task 6)
+    assert gateway.active_product_id == cm.active_symbol
