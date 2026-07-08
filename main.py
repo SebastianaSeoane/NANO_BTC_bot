@@ -17,6 +17,7 @@ from exit_manager import (
 from feature_store import FeatureEngine
 from gateway import CoinbaseGateway
 from instrument import BIT_INSTRUMENT
+from instrument_validator import InstrumentValidator
 from market_data import MarketDataEngine
 from metrics import MetricsLogger
 from performance import PerformanceTracker
@@ -107,6 +108,15 @@ async def main() -> None:
     while not gateway.connected:
         await asyncio.sleep(0.1)
 
+    # ── Startup: validate instrument ─────────────────────────────────────────
+    validator = InstrumentValidator(instrument, gateway)
+    val_result = await validator.validate()
+    for line in val_result.report.splitlines():
+        logger.info(line)
+    if not val_result.passed:
+        logger.error("INSTRUMENT VALIDATION FAILED — refusing to start trading")
+        portfolio_monitor.halt = True   # block all entries
+
     # BIT_INSTRUMENT: contract specs are static — no REST call needed for spec
     logger.info(
         "Instrument: %s contract_size=%.3f tick_size=%.2f has_funding=%s has_expiry=%s",
@@ -114,10 +124,10 @@ async def main() -> None:
         instrument.tick_size, instrument.has_funding, instrument.has_expiry,
     )
 
-    # Active contract is resolved by ContractManager from the Coinbase API
+    # Active contract resolved by ContractManager from the Coinbase API
     contract_manager = ContractManager(instrument)
     try:
-        active_symbol = await contract_manager.refresh_active_contract(gateway)
+        active_symbol = val_result.active_symbol or await contract_manager.refresh_active_contract(gateway)
         gateway.active_product_id = active_symbol
         logger.info(
             "Active contract: %s  expiry=%s  days_to_expiry=%d",
