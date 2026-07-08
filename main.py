@@ -149,6 +149,7 @@ async def main() -> None:
         fallback = val_result.active_symbol or instrument.symbol_base
         logger.warning("ContractManager refresh failed (%s) — using %s as fallback", exc, fallback)
         gateway.active_product_id = fallback
+        trade_manager._active_contract = fallback
 
     await gateway.subscribe(CHANNELS)
 
@@ -290,6 +291,7 @@ async def main() -> None:
                     "CONTRACT ROLLOVER: %s has expired — rolling to next contract",
                     contract_manager.active_symbol,
                 )
+                old_contract_symbol = contract_manager.active_symbol
                 await contract_manager.handle_rollover(
                     gateway, execution_engine, market_data.snapshot,
                 )
@@ -299,7 +301,7 @@ async def main() -> None:
                 if execution_engine.open_position is None:
                     trade_manager.open_position = None
                 structured_log.log_rollover(
-                    old_contract=contract_manager.active_symbol,
+                    old_contract=old_contract_symbol,
                     new_contract=gateway.active_product_id,
                 )
                 trade_manager._active_contract = gateway.active_product_id
