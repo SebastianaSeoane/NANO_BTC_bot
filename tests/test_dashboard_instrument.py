@@ -76,3 +76,37 @@ def test_dashboard_liq_price_none_handled():
     dashboard.update_stats(stats)
     data = dashboard.get_stats()
     assert data["paper"]["position"]["liq_price"] is None
+
+
+def test_dashboard_startup_stats_in_api_response():
+    import threading
+    import urllib.request
+    import json
+    from dashboard import DashboardServer
+
+    srv = DashboardServer(port=0)  # port 0 = OS assigns free port
+    # Instead of starting the server (needs a free port), test the stats merge directly
+    srv._stats = {
+        "startup": {
+            "source": "preload",
+            "bars_loaded": 23,
+            "init_time_s": 2.41,
+            "checkpoint_age_s": None,
+            "warmup_bars_now": 23,
+        }
+    }
+    stats = srv.get_stats()
+    assert stats["startup"]["source"] == "preload"
+    assert stats["startup"]["bars_loaded"] == 23
+
+
+def test_dashboard_set_startup_result():
+    from dashboard import DashboardServer
+    from startup_manager import StartupResult
+
+    srv = DashboardServer(port=0)
+    result = StartupResult(source="checkpoint", bars_loaded=21, init_time_s=0.08, checkpoint_age_s=42.3)
+    srv.set_startup_result(result)
+    stats = srv.get_stats()
+    assert stats["startup"]["source"] == "checkpoint"
+    assert stats["startup"]["checkpoint_age_s"] == 42.3

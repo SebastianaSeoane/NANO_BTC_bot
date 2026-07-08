@@ -71,6 +71,18 @@ class DashboardServer:
         t.start()
         logger.info("Dashboard running at http://localhost:%d", self._port)
 
+    def set_startup_result(self, result) -> None:
+        """Immediately publish startup result to stats (before first dashboard_task tick)."""
+        with self._lock:
+            self._stats["startup"] = {
+                "source":           result.source,
+                "bars_loaded":      result.bars_loaded,
+                "init_time_s":      round(result.init_time_s, 2),
+                "checkpoint_age_s": round(result.checkpoint_age_s, 1)
+                                    if result.checkpoint_age_s is not None else None,
+                "warmup_bars_now":  result.bars_loaded,
+            }
+
 
 # ── Embedded HTML ─────────────────────────────────────────────────────────────
 
@@ -123,6 +135,14 @@ _HTML = """<!DOCTYPE html>
 <div id="header">
   <h1>Signal Diagnostics &amp; Shadow Trading</h1>
   <div id="status">Loading…</div>
+</div>
+
+<div id="startupPanel" class="cards" style="padding-bottom:0;display:none">
+  <div class="card" style="min-width:320px">
+    <div class="lbl">Startup</div>
+    <div id="startupSource" class="val" style="font-size:13px">—</div>
+    <div id="startupDetail" style="font-size:10px;color:#8b949e;margin-top:2px"></div>
+  </div>
 </div>
 
 <div class="cards" id="cards"></div>
@@ -373,6 +393,29 @@ async function refresh() {
       <div class="shadow-stat"><div class="sv ${ss2.avg_pnl>=0?'pos':'neg'}">${ss2.avg_pnl>=0?'+':''}${ss2.avg_pnl}</div><div class="sl">Avg P&L</div></div>
       <div class="shadow-stat"><div class="sv ${ss2.open>0?'pos':'neu'}">${ss2.open}</div><div class="sl">Open</div></div>
     `;
+  }
+
+  // Startup panel
+  const su = d.startup;
+  if (su) {
+    const panel = document.getElementById('startupPanel');
+    panel.style.display = '';
+    const src = su.source;
+    const srcEl = document.getElementById('startupSource');
+    if (src === 'checkpoint') {
+      srcEl.textContent = '✓ Checkpoint  (' + (su.checkpoint_age_s != null ? su.checkpoint_age_s.toFixed(0) + 's ago' : '') + ')';
+      srcEl.style.color = '#56d364';
+    } else if (src === 'preload') {
+      srcEl.textContent = '✓ Preload  (' + su.bars_loaded + ' bars)';
+      srcEl.style.color = '#58a6ff';
+    } else {
+      const need = 21, have = su.warmup_bars_now || 0;
+      const eta = have > 0 ? Math.round((need - have) * 3) : '?';
+      srcEl.textContent = '◌ Live warmup  ' + have + '/21 bars  (~' + eta + ' min)';
+      srcEl.style.color = '#d29922';
+    }
+    document.getElementById('startupDetail').textContent =
+      'Init: ' + su.init_time_s + 's';
   }
 
   // ── Instrument info ───────────────────────────────────────────────────────
