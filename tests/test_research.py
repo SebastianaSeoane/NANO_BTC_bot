@@ -87,3 +87,19 @@ def test_short_score_higher_with_seller_dominance():
     re = ResearchEngine()
     result = re.analyse(f)
     assert result.short_score > result.long_score
+
+
+def test_funding_score_neutral_when_no_funding():
+    """When has_funding=False, funding_alignment contributes 50.0 (neutral) not 0 or 100."""
+    # Build a feature with a positive funding rate that would score 0 for long
+    # when has_funding=True, but should score 50 when has_funding=False
+    f = _make_features(funding_rate=0.0005)  # positive → would block long funding score
+    engine_with_funding    = ResearchEngine(has_funding=True)
+    engine_without_funding = ResearchEngine(has_funding=False)
+
+    result_with    = engine_with_funding.analyse(f)
+    result_without = engine_without_funding.analyse(f)
+
+    # With funding: long score is penalised by positive funding (fund_score=0)
+    # Without funding: fund_score=50 (neutral), so long score is higher
+    assert result_without.long_score > result_with.long_score

@@ -4,8 +4,8 @@ from collections import deque
 
 from models import FeatureSnapshot, Regime, ResearchResult
 
-_REGIME_A = Regime(label="A", stop_mult=1.0, trail_mult=1.5, score_threshold=90.0, urgency_mult=0.5)
-_REGIME_B = Regime(label="B", stop_mult=1.5, trail_mult=2.0, score_threshold=85.0, urgency_mult=1.0)
+_REGIME_A = Regime(label="A", stop_mult=1.0, trail_mult=1.5, score_threshold=82.0, urgency_mult=0.5)
+_REGIME_B = Regime(label="B", stop_mult=1.5, trail_mult=2.0, score_threshold=83.0, urgency_mult=1.0)
 _REGIME_C = Regime(label="C", stop_mult=2.0, trail_mult=2.5, score_threshold=80.0, urgency_mult=1.5)
 
 
@@ -24,7 +24,8 @@ def _tanh_norm(value: float, sigma: float) -> float:
 
 
 class ResearchEngine:
-    def __init__(self) -> None:
+    def __init__(self, has_funding: bool = True) -> None:
+        self._has_funding = has_funding
         self._ofi_history: deque[float] = deque(maxlen=100)
         self._bp_history: deque[float] = deque(maxlen=100)
 
@@ -53,10 +54,14 @@ class ResearchEngine:
         comp_score = 100.0 if squeeze else 0.0
 
         # funding_alignment 10%
-        if is_long:
-            fund_score = 100.0 if f.funding_rate <= 0 else 0.0
+        if self._has_funding:
+            if is_long:
+                fund_score = 100.0 if f.funding_rate <= 0 else 0.0
+            else:
+                fund_score = 100.0 if f.funding_rate >= 0 else 0.0
         else:
-            fund_score = 100.0 if f.funding_rate >= 0 else 0.0
+            # Dated futures have no funding — neutral contribution preserves other scores
+            fund_score = 50.0
 
         # volume_expansion 10%
         vol_score = f.volume_percentile
@@ -66,7 +71,7 @@ class ResearchEngine:
         bp_score = _tanh_norm(bp_val, sigma_bp)
 
         # regime 5%
-        regime_score = {"A": 50.0, "B": 75.0, "C": 100.0}[regime.label]
+        regime_score = {"A": 100.0, "B": 100.0, "C": 100.0}[regime.label]
 
         # spread_quality 5%
         spread_score = max(0.0, 100.0 - f.spread_bps * 10)
@@ -88,7 +93,7 @@ class ResearchEngine:
 
     def analyse(self, features: FeatureSnapshot) -> ResearchResult:
         regime = _classify_regime(features)
-        squeeze = features.bandwidth_percentile < 5.0
+        squeeze = features.bandwidth_percentile < 10.0
         self._ofi_history.append(features.weighted_ofi)
         self._bp_history.append(features.book_pressure)
         long_score = self._score(features, squeeze, regime, "long")

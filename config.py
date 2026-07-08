@@ -40,7 +40,7 @@ def load_config() -> Config:
     return Config(
         CDP_KEY_NAME=os.environ["CDP_KEY_NAME"],
         CDP_PRIVATE_KEY=os.environ["CDP_PRIVATE_KEY"].replace("\\n", "\n"),
-        SYMBOL=os.environ.get("SYMBOL", "BTC-PERP-INTX"),
+        SYMBOL=os.environ.get("SYMBOL", "BIT"),
         PAPER_BALANCE=float(os.environ.get("PAPER_BALANCE", "10000.0")),
         MAX_LEVERAGE=float(os.environ.get("MAX_LEVERAGE", "3.0")),
         LIQ_SAFETY_RATIO=float(os.environ.get("LIQ_SAFETY_RATIO", "0.30")),
