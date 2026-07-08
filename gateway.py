@@ -32,23 +32,24 @@ class CoinbaseGateway:
         self._ws = None
         self._backoff = [1, 2, 4, 8, 16, 30, 60]
 
-    def _build_jwt(self) -> str:
+    def _load_private_key(self):
         raw = self._config.CDP_PRIVATE_KEY.strip()
         if raw.startswith("-----"):
-            private_key = load_pem_private_key(raw.encode(), password=None)
-            algorithm = "ES256"
-        else:
-            # CDP Ed25519 key — base64-encoded, first 32 bytes are the seed
-            key_seed = base64.b64decode(raw)[:32]
-            private_key = Ed25519PrivateKey.from_private_bytes(key_seed)
-            algorithm = "EdDSA"
+            return load_pem_private_key(raw.encode(), password=None), "ES256"
+        key_seed = base64.b64decode(raw)[:32]
+        return Ed25519PrivateKey.from_private_bytes(key_seed), "EdDSA"
+
+    def _build_jwt(self, uri: str | None = None) -> str:
+        private_key, algorithm = self._load_private_key()
         now = int(time.time())
-        payload = {
+        payload: dict = {
             "sub": self._config.CDP_KEY_NAME,
             "iss": "cdp",
             "nbf": now,
             "exp": now + 120,
         }
+        if uri is not None:
+            payload["uri"] = uri
         return jwt.encode(
             payload,
             private_key,
@@ -74,10 +75,11 @@ class CoinbaseGateway:
                 await self._ws.send(json.dumps(self._build_subscribe_msg(ch)))
 
     async def _get(self, path: str) -> dict:
+        uri = f"GET api.coinbase.com/api/v3/brokerage{path.split('?')[0]}"
         async with httpx.AsyncClient() as client:
             resp = await client.get(
                 f"{REST_URL}{path}",
-                headers={"Authorization": f"Bearer {self._build_jwt()}"},
+                headers={"Authorization": f"Bearer {self._build_jwt(uri=uri)}"},
                 timeout=10.0,
             )
             resp.raise_for_status()
@@ -156,7 +158,7 @@ class CoinbaseGateway:
         The endpoint returns recent market trades; the first entry is the latest.
         """
         try:
-            data = await self._get("/market/market-trades?product_id=BTC-USDC&limit=1")
+            data = await self._get("/market/market-trades?product_id=BTC-USD&limit=1")
             trades = data.get("trades", [])
             if trades:
                 return float(trades[0]["price"])

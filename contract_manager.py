@@ -161,7 +161,7 @@ class ContractManager:
         Returns None if the symbol does not match the expected format.
         """
         m = re.match(
-            r"^[A-Z]+-(\d{2})([A-Z]{3})(\d{2})$",
+            r"^[A-Z]+-(\d{2})([A-Z]{3})(\d{2})(?:-[A-Z]+)?$",
             symbol,
         )
         if not m:
