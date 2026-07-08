@@ -165,6 +165,20 @@ class CoinbaseGateway:
             logger.debug("get_spot_price failed: %s", exc)
         return None
 
+    async def get_historical_candles(self, symbol: str, limit: int = 70) -> list[dict]:
+        """Fetch recent 1-minute candles. Returns [] on any error (caller falls back to live warmup)."""
+        try:
+            now = int(time.time())
+            start = now - limit * 60
+            data = await self._get(
+                f"/products/{symbol}/candles"
+                f"?granularity=ONE_MINUTE&start={start}&end={now}&limit={limit}"
+            )
+            return data.get("candles", [])
+        except Exception as exc:
+            logger.warning("get_historical_candles(%s) failed: %s", symbol, exc)
+            return []
+
     def _dispatch(self, msg: dict) -> None:
         if msg.get("channel") == "heartbeats":
             self.last_heartbeat_ts = time.monotonic()

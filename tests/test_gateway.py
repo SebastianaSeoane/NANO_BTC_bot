@@ -162,3 +162,29 @@ async def test_get_futures_position_returns_none_on_error():
     gw._get = AsyncMock(side_effect=Exception("timeout"))
     result = await gw.get_futures_position("BIT-25JUL25")
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_get_historical_candles_returns_list():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    fake_candles = [
+        {"start": "1720476000", "open": "62000", "high": "62100",
+         "low": "61900", "close": "62050", "volume": "1.23"}
+    ]
+    with patch.object(gw, "_get", new=AsyncMock(return_value={"candles": fake_candles})):
+        result = await gw.get_historical_candles("BIT-31JUL26-CDE", limit=1)
+    assert result == fake_candles
+
+
+@pytest.mark.asyncio
+async def test_get_historical_candles_returns_empty_on_error():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    with patch.object(gw, "_get", new=AsyncMock(side_effect=Exception("network error"))):
+        result = await gw.get_historical_candles("BIT-31JUL26-CDE")
+    assert result == []
