@@ -176,3 +176,40 @@ def test_handle_rollover_closes_position_and_updates_symbol():
 
     # active_product_id should be set on gateway (consumed by Task 6)
     assert gateway.active_product_id == cm.active_symbol
+
+
+def test_handle_rollover_execution_engine_position_cleared():
+    """handle_rollover must clear execution_engine.open_position so callers can sync trade_manager."""
+    import asyncio
+    import datetime as dt_mod
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock, MagicMock
+    from instrument import BIT_INSTRUMENT
+    from contract_manager import ContractManager
+
+    cm = ContractManager(BIT_INSTRUMENT)
+    cm._set_active("BIT-25JUL25")
+    cm.expiry_date = datetime.now(timezone.utc) - dt_mod.timedelta(days=1)
+
+    gateway = MagicMock()
+    gateway._channels = ["level2", "ticker"]
+    gateway.subscribe = AsyncMock()
+    near_date = datetime.now(timezone.utc) + dt_mod.timedelta(days=30)
+    new_sym = f"BIT-{near_date.day:02d}{near_date.strftime('%b').upper()}{near_date.strftime('%y')}"
+    gateway._get = AsyncMock(return_value={
+        "products": [{"product_id": new_sym, "product_type": "FUTURE"}]
+    })
+
+    exec_eng = MagicMock()
+    exec_eng.open_position = MagicMock()
+    exec_eng.cancel_all = AsyncMock()
+    snapshot = MagicMock()
+    snapshot.mark_price = 62_000.0
+
+    asyncio.run(cm.handle_rollover(gateway, exec_eng, snapshot))
+
+    # Callers must be able to sync trade_manager by checking exec_eng.open_position is None
+    assert exec_eng.open_position is None, (
+        "handle_rollover must clear execution_engine.open_position so "
+        "rollover_task can sync trade_manager.open_position"
+    )

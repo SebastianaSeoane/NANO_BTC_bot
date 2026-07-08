@@ -252,7 +252,12 @@ async def main() -> None:
                 await contract_manager.handle_rollover(
                     gateway, execution_engine, market_data.snapshot,
                 )
-                await gateway.subscribe(CHANNELS)
+                # Sync trade_manager after forced close (handle_rollover clears
+                # execution_engine.open_position; trade_manager must match or
+                # signal_task will see a ghost open position indefinitely).
+                if execution_engine.open_position is None:
+                    trade_manager.open_position = None
+                # handle_rollover already re-subscribed; no second subscribe needed
 
     async def perf_task() -> None:
         while True:
