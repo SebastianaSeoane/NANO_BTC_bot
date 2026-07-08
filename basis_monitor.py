@@ -48,7 +48,7 @@ class BasisMonitor:
                 self.last_basis_pct = basis_pct
                 sign = "+" if basis >= 0 else ""
                 logger.info(
-                    "BASIS  spot=$%,.2f  future=$%,.2f  basis=%s$%.2f (%s%.4f%%)",
+                    "BASIS  spot=$%.2f  future=$%.2f  basis=%s$%.2f (%s%.4f%%)",
                     spot, futures, sign, basis, sign, basis_pct,
                 )
                 await self._metrics.put({
