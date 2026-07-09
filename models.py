@@ -111,8 +111,9 @@ class Signal:
     score: float
     regime: Regime
     features: FeatureSnapshot
-    research: ResearchResult
+    research: ResearchResult | None   # None for non-compression strategies
     rejection_reason: str | None   # None = valid signal
+    strategy_id: str = ""           # set by SignalEngine from RouterResult
 
 
 @dataclass
@@ -190,6 +191,7 @@ class TradeStats:
     risk_dollars: float = 0.0
     r_multiple: float = 0.0
     exit_reason: str = ""
+    strategy_id: str = ""           # which strategy generated the entry signal
 
 
 @dataclass
