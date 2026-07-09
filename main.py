@@ -28,7 +28,9 @@ from metrics import MetricsLogger
 from structured_logger import StructuredLogger
 from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
-from research import ResearchEngine
+from compression_breakout import CompressionBreakoutStrategy
+from trend_continuation import TrendContinuationStrategy
+from strategy_router import StrategyRouter
 from risk import RiskManager
 from shadow_trader import ShadowTrader
 from signal_engine import SignalEngine
@@ -85,8 +87,10 @@ async def main() -> None:
     gateway = CoinbaseGateway(config, metrics_queue)
     market_data = MarketDataEngine()
     feature_engine = FeatureEngine()
-    research_engine = ResearchEngine(has_funding=instrument.has_funding)
     signal_engine = SignalEngine(config, has_funding=instrument.has_funding)
+    compression_strategy = CompressionBreakoutStrategy(has_funding=instrument.has_funding)
+    trend_strategy       = TrendContinuationStrategy()
+    strategy_router      = StrategyRouter([compression_strategy, trend_strategy])
     risk_manager = RiskManager(config, instrument)
     performance_tracker = PerformanceTracker(log_dir=config.LOG_DIR)
     portfolio_monitor = PortfolioMonitor(config)
@@ -202,12 +206,12 @@ async def main() -> None:
                 _last_features[0] = features          # cache for adaptive trail
                 await research_queue.put(features)
 
-    async def research_task() -> None:
+    async def router_task() -> None:
         while True:
             features = await research_queue.get()
-            result = research_engine.analyse(features)
+            router_result = strategy_router.evaluate_all(features)
             research_queue.task_done()
-            await signal_queue.put(result)
+            await signal_queue.put(router_result)
 
     _last_closed_count = 0
 
@@ -290,7 +294,7 @@ async def main() -> None:
         asyncio.create_task(demux_task()),
         asyncio.create_task(market_data_task()),
         asyncio.create_task(feature_task()),
-        asyncio.create_task(research_task()),
+        asyncio.create_task(router_task()),
         asyncio.create_task(signal_task()),
         asyncio.create_task(exec_task()),
         asyncio.create_task(trail_task()),
@@ -466,6 +470,7 @@ async def main() -> None:
                     "volume_pct":    round(t.volume_pct, 1),
                     "ofi":           round(t.ofi, 4),
                     "contracts":     t.contracts,
+                    "strategy_id":   t.strategy_id,
                 }
                 for t in performance_tracker.trades[-50:]
             ][::-1]   # newest first

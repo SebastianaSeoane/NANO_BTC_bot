@@ -157,7 +157,7 @@ class TradeManager:
 
         # Pull signal context
         entry_score = bw_pct = vol_pct = ofi = risk_dollars = 0.0
-        regime_label = ""
+        regime_label = strategy_id = ""
         if pos.entry_signal is not None:
             sig          = pos.entry_signal.signal
             entry_score  = sig.score
@@ -166,6 +166,7 @@ class TradeManager:
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
             risk_dollars = pos.entry_signal.risk_dollars
+            strategy_id  = getattr(sig, "strategy_id", "")
         r_multiple = round(tp1_pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
         tp1_stats = TradeStats(
@@ -176,6 +177,7 @@ class TradeManager:
             entry_score=entry_score, regime=regime_label,
             bandwidth_pct=bw_pct, volume_pct=vol_pct, ofi=ofi,
             risk_dollars=risk_dollars, r_multiple=r_multiple, exit_reason="TP1",
+            strategy_id=strategy_id,
         )
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(tp1_stats)
@@ -222,7 +224,7 @@ class TradeManager:
         pos.cumulative_realized_pnl += tp2_pnl
 
         entry_score = bw_pct = vol_pct = ofi = risk_dollars = 0.0
-        regime_label = ""
+        regime_label = strategy_id = ""
         if pos.entry_signal is not None:
             sig          = pos.entry_signal.signal
             entry_score  = sig.score
@@ -231,6 +233,7 @@ class TradeManager:
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
             risk_dollars = pos.entry_signal.risk_dollars
+            strategy_id  = getattr(sig, "strategy_id", "")
         r_multiple = round(tp2_pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
         tp2_stats = TradeStats(
@@ -241,6 +244,7 @@ class TradeManager:
             entry_score=entry_score, regime=regime_label,
             bandwidth_pct=bw_pct, volume_pct=vol_pct, ofi=ofi,
             risk_dollars=risk_dollars, r_multiple=r_multiple, exit_reason="TP2",
+            strategy_id=strategy_id,
         )
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(tp2_stats)
@@ -392,7 +396,7 @@ class TradeManager:
                         if expected else 0.0)
 
         entry_score = bw_pct = vol_pct = ofi = risk_dollars = 0.0
-        regime_label = ""
+        regime_label = strategy_id = ""
         if pos.entry_signal is not None:
             sig          = pos.entry_signal.signal
             entry_score  = sig.score
@@ -401,6 +405,7 @@ class TradeManager:
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
             risk_dollars = pos.entry_signal.risk_dollars
+            strategy_id  = getattr(sig, "strategy_id", "")
         r_multiple = round(pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
         stats = TradeStats(
@@ -411,6 +416,7 @@ class TradeManager:
             bandwidth_pct=bw_pct, volume_pct=vol_pct, ofi=ofi,
             risk_dollars=risk_dollars, r_multiple=r_multiple,
             exit_reason=_EXIT_LABELS.get(exit_state, str(exit_state)),
+            strategy_id=strategy_id,
         )
 
         self.open_position        = None
