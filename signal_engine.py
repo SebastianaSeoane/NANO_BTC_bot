@@ -27,6 +27,14 @@ class SignalEngine:
         self._last_trade_ts = time.monotonic()
         self._pending = False
 
+    @staticmethod
+    def _regime_label(atr_pct: float, bw_pct: float) -> str:
+        if atr_pct < 33 and bw_pct < 33:
+            return "A"
+        if atr_pct > 66 or bw_pct > 66:
+            return "C"
+        return "B"
+
     def evaluate(
         self,
         result: RouterResult,
@@ -41,7 +49,7 @@ class SignalEngine:
 
         _base: dict = {
             "ts":                  time.time(),
-            "regime":              sel.regime.label if sel else "?",
+            "regime":              sel.regime.label if sel else self._regime_label(f.atr_percentile, f.bandwidth_percentile),
             "squeeze":             False,   # legacy field; meaning moved to strategies
             "long_score":          sel.confidence if sel and sel.direction == "long"  else 0.0,
             "short_score":         sel.confidence if sel and sel.direction == "short" else 0.0,
