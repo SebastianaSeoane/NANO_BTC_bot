@@ -168,6 +168,16 @@ class Position:
     tp2_contracts: int = 0                # planned close count at TP2
     runner_contracts: int = 0             # contracts held after TP2 as runner
     momentum_score_at_entry: float = 0.0  # momentum score used for scaling decision
+    # MFE / MAE analytics — initialized in on_entry, updated each update_trail tick
+    mfe_price: float = 0.0        # most favorable price (lowest for short / highest for long)
+    mae_price: float = 0.0        # most adverse price (highest for short / lowest for long)
+    mfe_ts: float = 0.0           # monotonic timestamp when mfe_price was last updated
+    # BE trigger context — captured once when breakeven fires
+    be_trigger_r: float = 0.0     # R multiple when BE fired
+    be_trigger_price: float = 0.0 # mark_price at BE trigger
+    be_context: dict = field(default_factory=dict)  # feature snapshot at BE trigger
+    # Most-recent feature snapshot from update_trail
+    last_features: object = None
 
 
 @dataclass
@@ -192,6 +202,21 @@ class TradeStats:
     r_multiple: float = 0.0
     exit_reason: str = ""
     strategy_id: str = ""           # which strategy generated the entry signal
+    # MFE / MAE analytics (all default 0.0 so old log entries load without error)
+    mfe_r: float = 0.0             # peak unrealized gain / risk_dollars
+    mae_r: float = 0.0             # peak unrealized loss / risk_dollars (≤ 0)
+    mfe_time_s: float = 0.0        # seconds from entry to peak favorable price
+    post_be_mfe_r: float = 0.0     # additional R gained after BE fired
+    distance_to_tp1: float = 0.0   # price pts from MFE to TP1 (+ = didn't reach TP1)
+    # Signal context at BE trigger (zero when BE never fired)
+    be_trigger_r: float = 0.0
+    be_trigger_ofi: float = 0.0
+    be_trigger_aggression_pct: float = 0.0
+    be_trigger_volume_pct: float = 0.0
+    # Signal context nearest to exit
+    ofi_at_exit: float = 0.0
+    aggression_at_exit: float = 0.0
+    volume_pct_at_exit: float = 0.0
 
 
 @dataclass

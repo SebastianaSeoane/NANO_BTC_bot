@@ -70,6 +70,9 @@ class TradeManager:
         pos.entry_signal = sized
         pos.risk_dollars = sized.risk_dollars
         self.open_position = pos
+        # Initialise MFE/MAE anchors at entry price (any favorable move beats these)
+        pos.mfe_price = pos.entry_price
+        pos.mae_price = pos.entry_price
 
         features  = sized.signal.features
         direction = pos.direction
@@ -284,6 +287,24 @@ class TradeManager:
         atr     = features.atr_14         if features is not None else 200.0
         atr_pct = features.atr_percentile if features is not None else 50.0
 
+        # ── MFE / MAE tracking ────────────────────────────────────────────────
+        if pos.direction == "long":
+            if mark_price > pos.mfe_price:
+                pos.mfe_price = mark_price
+                pos.mfe_ts    = time.monotonic()
+            if mark_price < pos.mae_price:
+                pos.mae_price = mark_price
+        else:  # short: lower price = more favorable
+            if mark_price < pos.mfe_price:
+                pos.mfe_price = mark_price
+                pos.mfe_ts    = time.monotonic()
+            if mark_price > pos.mae_price:
+                pos.mae_price = mark_price
+
+        # Cache the most recent feature snapshot for exit-time context
+        if features is not None:
+            pos.last_features = features
+
         # Track peak total P&L across the life of the trade
         pnl_per   = (mark_price - pos.entry_price if pos.direction == "long"
                      else pos.entry_price - mark_price)
@@ -306,7 +327,17 @@ class TradeManager:
             )
             if new_be is not None:
                 await self._update_stop(pos, new_be, close_dir)
-                pos.breakeven_activated = True
+                pos.breakeven_activated  = True
+                pos.be_trigger_r         = current_r
+                pos.be_trigger_price     = mark_price
+                if features is not None:
+                    pos.be_context = {
+                        "ofi":            features.weighted_ofi,
+                        "aggression_pct": features.aggressive_buy_pct,
+                        "volume_pct":     features.volume_percentile,
+                        "atr_pct":        features.atr_percentile,
+                        "delta_vol":      features.delta_vol,
+                    }
                 await self._metrics.put({
                     "event":     "breakeven_activated",
                     "ts":        time.time(),
@@ -408,6 +439,49 @@ class TradeManager:
             strategy_id  = sig.strategy_id
         r_multiple = round(pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
+        # ── MFE / MAE analytics ────────────────────────────────────────────────
+        mfe_r = mae_r = mfe_time_s = post_be_mfe_r = distance_to_tp1 = 0.0
+        be_trig_r = be_trig_ofi = be_trig_agg = be_trig_vol = 0.0
+        ofi_exit = agg_exit = vol_exit = 0.0
+
+        # pos.risk_dollars is the authoritative source (set in on_entry);
+        # the local risk_dollars var may be 0 when entry_signal is absent.
+        rd = pos.risk_dollars if pos.risk_dollars > 0 else risk_dollars
+        cv = self._cv
+        if rd > 0:
+            if pos.mfe_price != pos.entry_price:
+                mfe_per = (pos.mfe_price - pos.entry_price if pos.direction == "long"
+                           else pos.entry_price - pos.mfe_price)
+                mfe_r = round(mfe_per * pos.contracts * cv / rd, 3)
+            if pos.mae_price != pos.entry_price:
+                mae_per = (pos.mae_price - pos.entry_price if pos.direction == "long"
+                           else pos.entry_price - pos.mae_price)
+                mae_r = round(mae_per * pos.contracts * cv / rd, 3)
+
+        if pos.mfe_ts > 0:
+            mfe_time_s = round(pos.mfe_ts - pos.opened_at, 1)
+
+        if pos.be_trigger_price > 0 and rd > 0:
+            be_trig_r = round(pos.be_trigger_r, 3)
+            if pos.be_context:
+                be_trig_ofi = pos.be_context.get("ofi", 0.0)
+                be_trig_agg = pos.be_context.get("aggression_pct", 0.0)
+                be_trig_vol = pos.be_context.get("volume_pct", 0.0)
+            post_per = (pos.mfe_price - pos.be_trigger_price if pos.direction == "long"
+                        else pos.be_trigger_price - pos.mfe_price)
+            post_be_mfe_r = round(post_per * pos.contracts * cv / rd, 3)
+
+        # Distance from MFE to TP1 (positive = didn't reach TP1)
+        if pos.direction == "long":
+            distance_to_tp1 = round(pos.tp1 - pos.mfe_price, 2)
+        else:
+            distance_to_tp1 = round(pos.mfe_price - pos.tp1, 2)
+
+        if pos.last_features is not None:
+            ofi_exit = pos.last_features.weighted_ofi
+            agg_exit = pos.last_features.aggressive_buy_pct
+            vol_exit = pos.last_features.volume_percentile
+
         stats = TradeStats(
             direction=pos.direction, entry=pos.entry_price, exit=exit_price,
             contracts=pos.contracts, pnl=pnl, slippage_bps=slippage_bps,
@@ -417,6 +491,11 @@ class TradeManager:
             risk_dollars=risk_dollars, r_multiple=r_multiple,
             exit_reason=_EXIT_LABELS.get(exit_state, str(exit_state)),
             strategy_id=strategy_id,
+            mfe_r=mfe_r, mae_r=mae_r, mfe_time_s=mfe_time_s,
+            post_be_mfe_r=post_be_mfe_r, distance_to_tp1=distance_to_tp1,
+            be_trigger_r=be_trig_r, be_trigger_ofi=be_trig_ofi,
+            be_trigger_aggression_pct=be_trig_agg, be_trigger_volume_pct=be_trig_vol,
+            ofi_at_exit=ofi_exit, aggression_at_exit=agg_exit, volume_pct_at_exit=vol_exit,
         )
 
         self.open_position        = None

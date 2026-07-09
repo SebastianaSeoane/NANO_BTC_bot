@@ -168,6 +168,170 @@ def test_tp2_fill_closes_position():
     assert stats.fsm_exit_state == TP2_RESTING
 
 
+# ── MFE / MAE analytics tests ──────────────────────────────────────────────
+
+def test_on_entry_initialises_mfe_mae_at_entry_price():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="short", contracts=2, entry_price=63_230.0,
+                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   fsm_state=0, opened_at=0.0)
+    asyncio.run(tm.on_entry(_sized("short"), pos))
+    assert pos.mfe_price == pos.entry_price
+    assert pos.mae_price == pos.entry_price
+
+
+def test_update_trail_tracks_mfe_for_short():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="short", contracts=2, entry_price=63_230.0,
+                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   fsm_state=0, opened_at=0.0)
+    pos.mfe_price = pos.entry_price
+    pos.mae_price = pos.entry_price
+    tm.open_position = pos
+
+    asyncio.run(tm.update_trail(63_100.0))   # favorable: price fell
+    assert pos.mfe_price == 63_100.0
+
+    asyncio.run(tm.update_trail(63_050.0))   # even lower: update MFE
+    assert pos.mfe_price == 63_050.0
+
+    asyncio.run(tm.update_trail(63_150.0))   # reversal: MFE should not worsen
+    assert pos.mfe_price == 63_050.0
+
+
+def test_update_trail_tracks_mae_for_short():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="short", contracts=2, entry_price=63_230.0,
+                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   fsm_state=0, opened_at=0.0)
+    pos.mfe_price = pos.entry_price
+    pos.mae_price = pos.entry_price
+    tm.open_position = pos
+
+    asyncio.run(tm.update_trail(63_300.0))   # adverse: price rose
+    assert pos.mae_price == 63_300.0
+
+    asyncio.run(tm.update_trail(63_100.0))   # favorable: MAE should not improve
+    assert pos.mae_price == 63_300.0
+
+
+def test_update_trail_tracks_mfe_for_long():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=2, entry_price=63_000.0,
+                   stop=62_700.0, tp1=63_300.0, tp2=63_600.0,
+                   fsm_state=0, opened_at=0.0)
+    pos.mfe_price = pos.entry_price
+    pos.mae_price = pos.entry_price
+    tm.open_position = pos
+
+    asyncio.run(tm.update_trail(63_200.0))
+    assert pos.mfe_price == 63_200.0
+
+    asyncio.run(tm.update_trail(63_100.0))   # partial reversal: MFE holds
+    assert pos.mfe_price == 63_200.0
+
+
+def test_update_trail_captures_be_context_on_fire():
+    from trade_manager import TradeManager, ENTERED
+    from exit_manager import ExitManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    exit_mgr = ExitManager()
+    tm.set_exit_manager(exit_mgr)
+
+    pos = Position(direction="short", contracts=32, entry_price=63_230.0,
+                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.mfe_price = pos.entry_price
+    pos.mae_price = pos.entry_price
+    pos.risk_dollars = 103.59
+    pos.stop_order_id = "stop-id"
+    tm.open_position = pos
+
+    # Price drops to trigger 0.5R: need pnl = 0.5 * 103.59 = 51.80
+    # pnl = (63230 - price) * 32 * 0.01 = 51.80 → price = 63230 - 161.9 = 63068.1
+    f = _feature()
+    f.weighted_ofi      = -200.0
+    f.aggressive_buy_pct = 0.35
+    f.volume_percentile  = 85.0
+    f.atr_14             = 200.0
+    f.atr_percentile     = 25.0
+
+    asyncio.run(tm.update_trail(63_068.0, features=f))
+
+    assert pos.breakeven_activated
+    assert pos.be_trigger_price == pytest.approx(63_068.0)
+    assert abs(pos.be_trigger_r - 0.5) < 0.05
+    assert pos.be_context.get("ofi") == pytest.approx(-200.0)
+    assert pos.be_context.get("aggression_pct") == pytest.approx(0.35)
+    assert pos.be_context.get("volume_pct") == pytest.approx(85.0)
+
+
+def test_close_position_emits_mfe_analytics_in_tradestats():
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+
+    entry = 63_230.0
+    pos = Position(direction="short", contracts=32, entry_price=entry,
+                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    pos.risk_dollars   = 103.59
+    pos.mfe_price      = 63_068.0   # fell 162 pts → 0.5R move
+    pos.mae_price      = 63_280.0   # rose 50 pts adverse
+    pos.mfe_ts         = 50.0       # monotonic 50s after opened_at=0
+    # Simulate BE fired context
+    pos.be_trigger_r     = 0.50
+    pos.be_trigger_price = 63_068.0
+    pos.be_context       = {"ofi": -200.0, "aggression_pct": 0.35, "volume_pct": 85.0}
+    # last_features for exit context
+    f = _feature()
+    f.weighted_ofi       = -50.0
+    f.aggressive_buy_pct = 0.48
+    f.volume_percentile  = 60.0
+    pos.last_features    = f
+
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_fill("stop-id", 63_207.354))
+
+    stats = pt.record_trade.call_args[0][0]
+
+    # mfe_r: (63230 - 63068) * 32 * 0.01 / 103.59 ≈ 0.500
+    assert stats.mfe_r == pytest.approx(0.499, abs=0.01)
+
+    # mae_r: (63230 - 63280) * 32 * 0.01 / 103.59 ≈ -0.154 (adverse)
+    assert stats.mae_r == pytest.approx(-0.154, abs=0.01)
+
+    assert stats.mfe_time_s == pytest.approx(50.0, abs=1.0)
+    assert stats.be_trigger_r == pytest.approx(0.50, abs=0.01)
+    assert stats.be_trigger_ofi == pytest.approx(-200.0)
+    assert stats.be_trigger_aggression_pct == pytest.approx(0.35)
+    assert stats.be_trigger_volume_pct == pytest.approx(85.0)
+
+    # post-BE MFE: mfe_price (63068) is same as be_trigger_price, so 0 further move
+    assert stats.post_be_mfe_r == pytest.approx(0.0, abs=0.01)
+
+    # distance_to_tp1: mfe_price(63068) - tp1(62906) = 162 (didn't reach TP1)
+    assert stats.distance_to_tp1 == pytest.approx(162.0, abs=1.0)
+
+    assert stats.ofi_at_exit == pytest.approx(-50.0)
+    assert stats.aggression_at_exit == pytest.approx(0.48)
+    assert stats.volume_pct_at_exit == pytest.approx(60.0)
+
+
 def test_instrument_cv_used_in_pnl():
     """When instrument is injected, contract_size comes from it, not the fallback."""
     from trade_manager import TradeManager, ENTERED
