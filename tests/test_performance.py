@@ -26,7 +26,7 @@ def test_win_rate():
     for _ in range(3): pt.record_trade(_stats(100.0))
     for _ in range(2): pt.record_trade(_stats(-50.0))
     s = pt.summary()
-    assert abs(s["win_rate"] - 0.6) < 0.001
+    assert abs(s["win_rate"] - 60.0) < 0.1   # percentage: 60.0, not ratio 0.6
 
 
 def test_profit_factor():

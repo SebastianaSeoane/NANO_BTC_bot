@@ -12,13 +12,12 @@ STAGES = [
     "stale_data",
     "open_position",
     "cooldown",
-    "no_squeeze",
+    "no_strategy",        # was: no_squeeze + score + conditions
     "spread",
     "depth",
     "volume_pct",
     "queue_imbalance",
-    "score",
-    "conditions",
+    "conditions",         # funding gate (perpetuals only)
     "accepted",
 ]
 
@@ -37,6 +36,7 @@ class DiagnosticsCollector:
         self._start_ts = time.time()
         self._filter_counts: Counter = Counter()
         self._regime_counts: Counter = Counter()
+        self._strategy_trigger_counts: Counter = Counter()
 
         # Feature / score history (0-100 scale for all)
         self._long_scores: deque[float] = deque(maxlen=5000)
@@ -60,6 +60,8 @@ class DiagnosticsCollector:
         stage = record.get("stage", "accepted")
         self._filter_counts[stage] += 1
         self._regime_counts[record.get("regime", "?")] += 1
+        for strat_id in record.get("candidates", []):
+            self._strategy_trigger_counts[strat_id] += 1
 
         self._long_scores.append(record.get("long_score", 0.0))
         self._short_scores.append(record.get("short_score", 0.0))
@@ -143,7 +145,8 @@ class DiagnosticsCollector:
             "agg_hist":       _hist(self._buy_agg, 20, 0.0, 100.0),
             "recent_evals":   list(self._recent_evals)[-30:][::-1],
             "pnl_curve":      pnl_curve,
-            "shadow_stats":   shadow_stats,
+            "shadow_stats":              shadow_stats,
+            "strategy_trigger_counts":   dict(self._strategy_trigger_counts),
         }
 
     def close(self) -> None:

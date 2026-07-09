@@ -45,6 +45,53 @@ class PerformanceTracker:
             except Exception:
                 pass
 
+    def _compute_summary(self, trades: list) -> dict:
+        """Compute summary statistics for a list of TradeStats."""
+        n = len(trades)
+        base: dict = {
+            "total_trades": n,
+            "total_pnl": None,
+            "avg_pnl": None,
+            "win_rate": None,
+            "profit_factor": None,
+            "expectancy": None,
+            "max_drawdown": None,
+            "avg_winner": None,
+            "avg_loser": None,
+            "avg_hold_time_s": None,
+        }
+        if n == 0:
+            return base
+        pnls = [t.pnl for t in trades]
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p < 0]
+        gross_profit = sum(wins)
+        gross_loss = abs(sum(losses))
+        base["total_pnl"] = round(sum(pnls), 4)
+        base["avg_pnl"] = round(sum(pnls) / n, 4)
+        base["win_rate"] = round(len(wins) / n * 100, 1)
+        base["profit_factor"] = round(gross_profit / gross_loss, 2) if gross_loss > 0 else None
+        base["expectancy"] = round(sum(pnls) / n, 4)
+        cum = peak = max_dd = 0.0
+        for p in pnls:
+            cum += p
+            if cum > peak:
+                peak = cum
+            dd = peak - cum
+            if dd > max_dd:
+                max_dd = dd
+        base["max_drawdown"] = max_dd
+        base["avg_winner"] = round(sum(wins) / len(wins), 4) if wins else None
+        base["avg_loser"] = round(sum(losses) / len(losses), 4) if losses else None
+        base["avg_hold_time_s"] = round(sum(t.duration_s for t in trades) / n, 1)
+        return base
+
+    def per_strategy_summaries(self) -> dict[str, dict]:
+        """Return summary statistics keyed by strategy_id."""
+        ids = {t.strategy_id for t in self._trades if t.strategy_id}
+        return {sid: self._compute_summary([t for t in self._trades if t.strategy_id == sid])
+                for sid in sorted(ids)}
+
     def summary(self) -> dict[str, float | int | None]:
         trades = self._trades
         n = len(trades)
