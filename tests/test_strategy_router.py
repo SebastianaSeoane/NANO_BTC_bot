@@ -110,3 +110,13 @@ def test_candidates_excludes_none_returning_strategies():
     candidate_ids = [c.strategy_id for c in result.candidates]
     assert "compression_breakout" not in candidate_ids
     assert "trend_continuation" in candidate_ids
+
+
+def test_exception_in_strategy_is_treated_as_none():
+    strat = MagicMock(spec=BaseStrategy)
+    strat.strategy_id = "bad_strategy"
+    strat.analyse.side_effect = RuntimeError("boom")
+    router = StrategyRouter([strat])
+    result = router.evaluate_all(_features())
+    assert result.selected is None
+    assert result.candidates == []
