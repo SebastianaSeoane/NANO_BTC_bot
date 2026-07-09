@@ -109,10 +109,7 @@ class TrendContinuationStrategy(BaseStrategy):
         if not long_ok and not short_ok:
             return None
 
-        # Pick direction; if both qualify, take the stronger flow
-        if long_ok and short_ok:
-            direction = "long" if f.weighted_ofi >= -f.weighted_ofi else "short"
-        elif long_ok:
+        if long_ok:
             direction = "long"
         else:
             direction = "short"

@@ -1,7 +1,5 @@
 # compression_breakout.py
 from __future__ import annotations
-import math
-from collections import deque
 
 from models import FeatureSnapshot
 from research import ResearchEngine

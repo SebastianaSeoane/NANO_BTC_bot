@@ -1,4 +1,3 @@
-from unittest.mock import MagicMock
 from strategy_base import BaseStrategy, RouterResult, StrategyResult
 from models import FeatureSnapshot, Regime
 
@@ -61,7 +60,7 @@ def test_base_strategy_is_abstract():
 
 
 def test_signal_has_strategy_id():
-    from models import Signal, ResearchResult
+    from models import Signal
     sig = Signal(
         timestamp=0.0, direction="long", score=85.0,
         regime=_regime(), features=_features(),

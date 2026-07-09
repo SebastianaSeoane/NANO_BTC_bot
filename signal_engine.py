@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 
-from models import FeatureSnapshot, Signal
+from models import Signal
 from strategy_base import RouterResult
 
 logger = logging.getLogger(__name__)

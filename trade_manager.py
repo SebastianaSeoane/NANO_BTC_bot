@@ -166,7 +166,7 @@ class TradeManager:
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
             risk_dollars = pos.entry_signal.risk_dollars
-            strategy_id  = getattr(sig, "strategy_id", "")
+            strategy_id  = sig.strategy_id
         r_multiple = round(tp1_pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
         tp1_stats = TradeStats(
@@ -233,7 +233,7 @@ class TradeManager:
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
             risk_dollars = pos.entry_signal.risk_dollars
-            strategy_id  = getattr(sig, "strategy_id", "")
+            strategy_id  = sig.strategy_id
         r_multiple = round(tp2_pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
         tp2_stats = TradeStats(
@@ -405,7 +405,7 @@ class TradeManager:
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
             risk_dollars = pos.entry_signal.risk_dollars
-            strategy_id  = getattr(sig, "strategy_id", "")
+            strategy_id  = sig.strategy_id
         r_multiple = round(pnl / risk_dollars, 2) if risk_dollars > 0 else 0.0
 
         stats = TradeStats(
