@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Offline strategy validation: reads diagnostics.jsonl and classifies each
+evaluation as compression-only, trend-only, both, or neither.
+
+Usage:
+    python tools/strategy_backtest.py [--log logs/diagnostics.jsonl]
+
+Output: signal-frequency breakdown by strategy; overlap analysis.
+"""
+from __future__ import annotations
+import argparse
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+
+def _would_compression_fire(rec: dict) -> bool:
+    """Compression Breakout fires when bandwidth_percentile < 10 (squeeze gate)."""
+    return rec.get("bandwidth_pct", 0) < 10.0
+
+
+def _would_trend_fire(rec: dict) -> bool:
+    """Trend Continuation fires on expansion with strong directional flow.
+
+    Uses available diagnostics fields; atr_percentile approximated from
+    bandwidth_pct expansion correlation when missing from log.
+    """
+    bw_pct   = rec.get("bandwidth_pct", 0)
+    vol_pct  = rec.get("volume_pct", 0)
+    ofi      = rec.get("ofi", 0)
+    agg_buy  = rec.get("aggressive_buy_pct", 0.5)
+    agg_sell = 1.0 - agg_buy
+
+    # atr_pct logged in new format; approximate from bw_pct for old logs
+    atr_pct = rec.get("atr_pct", 50.0 if bw_pct > 50 else 20.0)
+
+    if bw_pct < 50.0:
+        return False
+    if atr_pct < 35.0:
+        return False
+    if vol_pct < 50.0:
+        return False
+
+    # delta_vol sign: approximate from aggressive_buy_pct when delta_vol absent
+    delta_vol = rec.get("delta_vol", (agg_buy - 0.5) * 200)
+
+    long_ok  = (ofi > 0 and delta_vol > 0 and agg_buy  > 0.60)
+    short_ok = (ofi < 0 and delta_vol < 0 and agg_sell > 0.60)
+    return long_ok or short_ok
+
+
+def analyse(path: str) -> None:
+    p = Path(path)
+    if not p.exists():
+        print(f"File not found: {path}")
+        return
+
+    totals = Counter()     # {"compression", "trend", "both", "neither"}
+    by_stage: Counter = Counter()
+
+    with open(p) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            stage = rec.get("stage", "unknown")
+            by_stage[stage] += 1
+
+            # Skip records that were never eligible (stale, open position, etc.)
+            if stage in ("stale_data", "open_position", "cooldown"):
+                totals["ineligible"] += 1
+                continue
+
+            c = _would_compression_fire(rec)
+            t = _would_trend_fire(rec)
+
+            if c and t:
+                totals["both"] += 1
+            elif c:
+                totals["compression_only"] += 1
+            elif t:
+                totals["trend_only"] += 1
+            else:
+                totals["neither"] += 1
+
+    total_eligible = sum(v for k, v in totals.items() if k != "ineligible")
+    total_all = sum(totals.values())
+
+    print(f"\n── Strategy Backtest: {path}")
+    print(f"   Total log records  : {total_all:,}")
+    print(f"   Ineligible (stale/ : {totals['ineligible']:,}")
+    print(f"   open position)     :")
+    print(f"   Eligible evaluations: {total_eligible:,}")
+    print()
+    print(f"   Compression only   : {totals['compression_only']:,}  "
+          f"({totals['compression_only']/max(total_eligible,1)*100:.1f}%)")
+    print(f"   Trend only         : {totals['trend_only']:,}  "
+          f"({totals['trend_only']/max(total_eligible,1)*100:.1f}%)")
+    print(f"   Both strategies    : {totals['both']:,}  "
+          f"({totals['both']/max(total_eligible,1)*100:.1f}%)")
+    print(f"   Neither            : {totals['neither']:,}  "
+          f"({totals['neither']/max(total_eligible,1)*100:.1f}%)")
+    print()
+    print(f"   Compression coverage: "
+          f"{(totals['compression_only']+totals['both'])/max(total_eligible,1)*100:.1f}%")
+    print(f"   Trend coverage      : "
+          f"{(totals['trend_only']+totals['both'])/max(total_eligible,1)*100:.1f}%")
+    print(f"   Combined coverage   : "
+          f"{(total_eligible-totals['neither'])/max(total_eligible,1)*100:.1f}%")
+
+    print("\n── Stage breakdown")
+    for stage, count in sorted(by_stage.items(), key=lambda x: -x[1]):
+        print(f"   {stage:<25}: {count:,}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--log", default="logs/diagnostics.jsonl")
+    args = parser.parse_args()
+    analyse(args.log)
