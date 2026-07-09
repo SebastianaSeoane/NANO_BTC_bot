@@ -424,9 +424,14 @@ async function refresh() {
       srcEl.style.color = '#58a6ff';
     } else {
       const need = 21, have = su.warmup_bars_now || 0;
-      const eta = have > 0 ? Math.round((need - have) * 3) : '?';
-      srcEl.textContent = '◌ Live warmup  ' + have + '/21 bars  (~' + eta + ' min)';
-      srcEl.style.color = '#d29922';
+      if (have >= need) {
+        srcEl.textContent = '✓ Live warmup  (' + have + ' bars)';
+        srcEl.style.color = '#56d364';
+      } else {
+        const eta = have > 0 ? Math.round((need - have) * 3) : '?';
+        srcEl.textContent = '◌ Live warmup  ' + have + '/21 bars  (~' + eta + ' min)';
+        srcEl.style.color = '#d29922';
+      }
     }
     document.getElementById('startupDetail').textContent =
       'Init: ' + su.init_time_s + 's';
