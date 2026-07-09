@@ -63,6 +63,7 @@ def test_stages_includes_no_strategy():
     from diagnostics import STAGES
     assert "no_strategy" in STAGES
     assert "no_squeeze" not in STAGES
+    assert "score" not in STAGES
 
 
 def test_per_strategy_summary_empty():
