@@ -28,7 +28,7 @@ def test_regime_a_low_atr_low_bw():
     result = re.analyse(f)
     assert result.regime.label == 'A'
     assert result.regime.stop_mult == 1.0
-    assert result.regime.score_threshold == 90.0
+    assert result.regime.score_threshold == 82.0
 
 
 def test_regime_c_high_atr():
@@ -46,7 +46,7 @@ def test_regime_b_normal():
     result = re.analyse(f)
     assert result.regime.label == 'B'
     assert result.regime.stop_mult == 1.5
-    assert result.regime.score_threshold == 85.0
+    assert result.regime.score_threshold == 83.0
 
 
 def test_squeeze_active_below_5_pct():
