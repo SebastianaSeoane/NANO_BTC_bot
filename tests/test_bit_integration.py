@@ -103,6 +103,7 @@ def test_risk_sizing_with_bit_instrument():
 def test_bit_funding_filter_bypassed():
     """A signal with high funding_rate is NOT blocked when has_funding=False."""
     from signal_engine import SignalEngine
+    from strategy_base import RouterResult, StrategyResult
     cfg = MagicMock()
     cfg.MAX_FUNDING_LONG = 0.0001
     cfg.MAX_FUNDING_SHORT = 0.0001
@@ -117,16 +118,34 @@ def test_bit_funding_filter_bypassed():
 
     from research import ResearchEngine
     res_engine = ResearchEngine(has_funding=False)
-    result = res_engine.analyse(_feature(funding_rate=0.001))  # very high positive funding
+    res_result = res_engine.analyse(_feature(funding_rate=0.001))  # very high positive funding
 
     # fund_score=50.0 (neutral) — verify long_score is positive and unaffected
-    assert result.long_score > 0, "long_score must be positive with neutral funding"
+    assert res_result.long_score > 0, "long_score must be positive with neutral funding"
 
     # With has_funding=False, funding gate is bypassed.
     # The feature set has OFI=80, delta_vol=200, aggressive_buy_pct=0.75 — strong long
     # but funding_rate=0.001 > MAX_FUNDING_LONG=0.0001, which would block a long
     # when has_funding=True. With has_funding=False the gate is skipped.
-    sig = sig_engine.evaluate(result, open_position=None)
+    # SignalEngine now accepts RouterResult — wrap the strategy selection.
+    f = _feature(funding_rate=0.001)
+    strategy_result = StrategyResult(
+        strategy_id="compression_breakout",
+        direction="long",
+        confidence=res_result.long_score,
+        stop_distance=200.0,
+        tp1_atr_mult=1.5,
+        tp2_atr_mult=3.0,
+        regime=res_result.regime,
+        features=f,
+    )
+    router_result = RouterResult(
+        timestamp=f.timestamp,
+        selected=strategy_result,
+        candidates=[strategy_result],
+        features=f,
+    )
+    sig = sig_engine.evaluate(router_result, open_position=None)
     assert sig is not None, (
         "Long signal must not be blocked by funding_rate=0.001 when has_funding=False"
     )

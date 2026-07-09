@@ -1,13 +1,22 @@
+# tests/test_signal.py
 import time
 from unittest.mock import MagicMock
-from models import FeatureSnapshot, Regime, ResearchResult
+
+from models import FeatureSnapshot, Regime
 from signal_engine import SignalEngine
+from strategy_base import RouterResult, StrategyResult
 
 
-def _regime(label="B", threshold=85.0) -> Regime:
-    multmap = {"A": (1.0, 1.5, 90.0, 0.5), "B": (1.5, 2.0, 85.0, 1.0), "C": (2.0, 2.5, 80.0, 1.5)}
-    sm, tm, thr, um = multmap[label]
-    return Regime(label=label, stop_mult=sm, trail_mult=tm, score_threshold=threshold, urgency_mult=um)
+def _regime(label: str = "A") -> Regime:
+    m = {
+        "A": (1.0, 1.5, 82.0, 0.5),
+        "B": (1.5, 2.0, 83.0, 1.0),
+        "C": (2.0, 2.5, 80.0, 1.5),
+        "T": (1.0, 1.5, 70.0, 1.0),
+    }
+    sm, tm, thr, um = m[label]
+    return Regime(label=label, stop_mult=sm, trail_mult=tm,
+                  score_threshold=thr, urgency_mult=um)
 
 
 def _features(**overrides) -> FeatureSnapshot:
@@ -23,27 +32,50 @@ def _features(**overrides) -> FeatureSnapshot:
         realized_vol_20=0.5, volume_percentile=60.0,
         top5_bid_depth_usd=8_000.0, top5_ask_depth_usd=7_000.0,
         spread_bps=3.0, mark_price=100_000.0, funding_rate=-0.00002,
-        open_interest=5_000_000.0, open_interest_change=10_000.0, equity=500.0,
-        vwap=100_000.0, poc_price=99_900.0,
+        open_interest=5_000_000.0, open_interest_change=10_000.0,
+        equity=500.0, vwap=100_000.0, poc_price=99_900.0,
     )
     defaults.update(overrides)
     return FeatureSnapshot(**defaults)
 
 
-def _research(long_score=92.0, short_score=10.0, squeeze=True, **feat_overrides) -> ResearchResult:
-    return ResearchResult(
-        timestamp=1_000_000.0,
-        regime=_regime(),
-        squeeze_active=squeeze,
-        long_score=long_score,
-        short_score=short_score,
+def _strategy_result(
+    direction: str = "long",
+    confidence: float = 92.0,
+    strategy_id: str = "compression_breakout",
+    **feat_overrides,
+) -> StrategyResult:
+    return StrategyResult(
+        strategy_id=strategy_id,
+        direction=direction,
+        confidence=confidence,
+        stop_distance=200.0,
+        tp1_atr_mult=1.5,
+        tp2_atr_mult=3.0,
+        regime=_regime("A"),
         features=_features(**feat_overrides),
     )
 
 
+def _router(selected: StrategyResult | None = None, **feat_overrides) -> RouterResult:
+    if selected is None:
+        selected = _strategy_result(**feat_overrides)
+    return RouterResult(
+        timestamp=1_000_000.0,
+        selected=selected,
+        candidates=[selected] if selected else [],
+        features=selected.features if selected else _features(**feat_overrides),
+    )
+
+
+def _no_strategy_router(**feat_overrides) -> RouterResult:
+    f = _features(**feat_overrides)
+    return RouterResult(timestamp=f.timestamp, selected=None, candidates=[], features=f)
+
+
 def _make_config(**overrides):
     cfg = MagicMock()
-    cfg.MAX_FUNDING_LONG = 0.0001
+    cfg.MAX_FUNDING_LONG  = 0.0001
     cfg.MAX_FUNDING_SHORT = 0.0001
     cfg.MAX_SPREAD_BPS = 10.0
     cfg.MIN_BOOK_DEPTH_USD = 5000.0
@@ -55,97 +87,96 @@ def _make_config(**overrides):
     return cfg
 
 
+# ── Signal production ──────────────────────────────────────────────────────────
+
 def test_valid_long_signal_passes():
     engine = SignalEngine(_make_config())
-    result = engine.evaluate(_research(), open_position=None)
+    result = engine.evaluate(_router(), open_position=None)
     assert result is not None
     assert result.direction == "long"
-    assert result.rejection_reason is None
     assert result.score == 92.0
+    assert result.strategy_id == "compression_breakout"
+    assert result.rejection_reason is None
 
 
 def test_valid_short_signal_passes():
     engine = SignalEngine(_make_config())
-    result = engine.evaluate(
-        _research(
-            long_score=50.0,
-            short_score=90.0,
-            weighted_ofi=-80.0,
-            delta_vol=-200.0,
-            aggressive_buy_pct=0.25,
-            aggressive_sell_pct=0.75,
-            funding_rate=0.00005,
-        ),
-        open_position=None,
-    )
+    sr = _strategy_result(direction="short", confidence=90.0,
+                          weighted_ofi=-80.0, delta_vol=-200.0,
+                          aggressive_buy_pct=0.25, aggressive_sell_pct=0.75,
+                          funding_rate=0.00005)
+    result = engine.evaluate(_router(selected=sr), open_position=None)
     assert result is not None
     assert result.direction == "short"
     assert result.score == 90.0
 
 
-def test_no_squeeze_rejected():
+def test_strategy_id_propagated_to_signal():
     engine = SignalEngine(_make_config())
-    result = engine.evaluate(_research(squeeze=False), open_position=None)
-    assert result is None
+    sr = _strategy_result(strategy_id="trend_continuation")
+    result = engine.evaluate(_router(selected=sr), open_position=None)
+    assert result is not None
+    assert result.strategy_id == "trend_continuation"
 
 
-def test_score_below_threshold_rejected():
+# ── Pre-strategy rejections ────────────────────────────────────────────────────
+
+def test_no_strategy_rejected():
     engine = SignalEngine(_make_config())
-    result = engine.evaluate(_research(long_score=80.0, short_score=10.0), open_position=None)
-    assert result is None
-
-
-def test_stale_data_rejected():
-    engine = SignalEngine(_make_config())
-    r = _research()
-    r.features = _features()
-    snap_mock = MagicMock()
-    snap_mock.is_stale = True
-    result = engine.evaluate(r, open_position=None, snapshot=snap_mock)
-    assert result is None
-
-
-def test_high_spread_rejected():
-    engine = SignalEngine(_make_config())
-    result = engine.evaluate(_research(spread_bps=15.0), open_position=None)
+    result = engine.evaluate(_no_strategy_router(), open_position=None)
     assert result is None
 
 
 def test_open_position_rejected():
     engine = SignalEngine(_make_config())
-    pos = MagicMock()
-    result = engine.evaluate(_research(), open_position=pos)
+    result = engine.evaluate(_router(), open_position=MagicMock())
     assert result is None
 
 
 def test_cooldown_rejected():
     engine = SignalEngine(_make_config())
     engine._last_trade_ts = time.monotonic()
-    result = engine.evaluate(_research(), open_position=None)
+    result = engine.evaluate(_router(), open_position=None)
     assert result is None
 
 
-def test_funding_too_high_for_long_rejected():
+def test_stale_data_rejected():
     engine = SignalEngine(_make_config())
-    result = engine.evaluate(_research(funding_rate=0.0002), open_position=None)
+    snap = MagicMock()
+    snap.is_stale = True
+    result = engine.evaluate(_router(), open_position=None, snapshot=snap)
+    assert result is None
+
+
+# ── Liquidity rejections ───────────────────────────────────────────────────────
+
+def test_high_spread_rejected():
+    engine = SignalEngine(_make_config())
+    result = engine.evaluate(_router(spread_bps=15.0), open_position=None)
+    assert result is None
+
+
+def test_low_volume_rejected():
+    engine = SignalEngine(_make_config())
+    result = engine.evaluate(_router(volume_percentile=10.0), open_position=None)
+    assert result is None
+
+
+# ── Funding gate (has_funding=True only) ──────────────────────────────────────
+
+def test_funding_too_high_for_long_rejected_when_has_funding():
+    engine = SignalEngine(_make_config(), has_funding=True)
+    sr = _strategy_result(direction="long", funding_rate=0.0002)
+    result = engine.evaluate(_router(selected=sr), open_position=None)
     assert result is None
 
 
 def test_funding_filter_skipped_when_no_funding():
-    """When has_funding=False, positive funding_rate must NOT block a long signal."""
-    # funding_rate=0.0002 would block a long signal when has_funding=True
-    result = _research(funding_rate=0.0002)
-    cfg = _make_config()
-    engine_with    = SignalEngine(cfg, has_funding=True)
-    engine_without = SignalEngine(cfg, has_funding=False)
-
-    sig_with    = engine_with.evaluate(result, open_position=None)
-    sig_without = engine_without.evaluate(result, open_position=None)
-
-    # With funding gate: long blocked because funding_rate > MAX_FUNDING_LONG
-    assert sig_with is None or sig_with.direction != "long"
-    # Without funding gate: long not blocked by funding
-    # (may still be blocked by score/conditions — that's OK, but funding alone won't block it)
-    if sig_without is not None:
-        # If a signal was generated, it wasn't blocked by funding
-        assert sig_without.direction is not None
+    """has_funding=False: high positive funding_rate must NOT block a long signal."""
+    sr = _strategy_result(direction="long", funding_rate=0.0002)
+    engine_with    = SignalEngine(_make_config(), has_funding=True)
+    engine_without = SignalEngine(_make_config(), has_funding=False)
+    result_with    = engine_with.evaluate(_router(selected=sr), open_position=None)
+    result_without = engine_without.evaluate(_router(selected=sr), open_position=None)
+    assert result_with is None or result_with.direction != "long"
+    assert result_without is not None
