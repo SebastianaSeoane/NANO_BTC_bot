@@ -435,6 +435,7 @@ async def main() -> None:
                 paper["position"] = pos_data
             stats["paper"]               = paper
             stats["perf"]                = performance_tracker.summary()
+            stats["per_strategy"]        = performance_tracker.per_strategy_summaries()
             stats["exit_metrics"]        = exit_manager.metrics.summary()
             stats["execution_analytics"] = execution_analytics.summary()
             stats["instrument"] = {

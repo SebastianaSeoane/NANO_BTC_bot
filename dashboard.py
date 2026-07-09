@@ -94,26 +94,29 @@ _HTML = """<!DOCTYPE html>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { max-width: 100vw; overflow-x: hidden; }
   body { background: #0d1117; color: #e6edf3; font: 12px/1.4 'SF Mono', monospace; }
   h1 { font-size: 14px; font-weight: 600; color: #58a6ff; letter-spacing: .04em; }
   h2 { font-size: 10px; font-weight: 600; color: #8b949e; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 4px; }
-  #header { padding: 8px 16px; border-bottom: 1px solid #21262d; display: flex; align-items: center; gap: 16px; }
+  #header { padding: 8px 16px; border-bottom: 1px solid #21262d; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   #status { font-size: 10px; color: #8b949e; margin-left: auto; }
   .cards { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 16px; }
-  .card { background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 6px 12px; min-width: 100px; }
+  .card { background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 6px 12px; min-width: 90px; }
   .card .val { font-size: 18px; font-weight: 700; color: #f0f6fc; line-height: 1.1; }
   .card .lbl { font-size: 9px; color: #8b949e; margin-top: 1px; text-transform: uppercase; letter-spacing: .08em; }
   .grid { display: grid; gap: 8px; padding: 0 16px 8px; }
-  .grid-2 { grid-template-columns: 1fr 1fr; }
-  .grid-3 { grid-template-columns: 1fr 1fr 1fr; }
-  .grid-5 { grid-template-columns: repeat(5, 1fr); }
-  .grid-wide { grid-template-columns: 2fr 1fr; }
-  .box { background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 8px 10px; }
+  .grid > * { min-width: 0; }
+  .grid-2 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .grid-3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .grid-5 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .grid-wide { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .box { background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 8px 10px; min-width: 0; overflow: hidden; }
   .chart-wrap { position: relative; height: 90px; }
   .chart-wrap-sm { position: relative; height: 70px; }
   .chart-wrap-md { position: relative; height: 110px; }
+  .table-scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 10px; }
-  th { color: #8b949e; text-align: left; padding: 3px 6px; border-bottom: 1px solid #21262d; font-weight: 400; }
+  th { color: #8b949e; text-align: left; padding: 3px 6px; border-bottom: 1px solid #21262d; font-weight: 400; white-space: nowrap; }
   td { padding: 3px 6px; border-bottom: 1px solid #161b22; color: #c9d1d9; }
   tr:hover td { background: #1c2129; }
   .tag { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 9px; }
@@ -205,18 +208,27 @@ _HTML = """<!DOCTYPE html>
 
 <div class="grid" style="grid-template-columns:1fr;padding-bottom:8px">
   <div class="box">
-    <h2>Trade Analytics</h2>
+    <h2>Strategy Performance</h2>
+    <div id="strategy-perf"><span class="dim" style="color:#8b949e">No trades yet</span></div>
+  </div>
+</div>
+
+<div class="grid" style="grid-template-columns:1fr;padding-bottom:8px">
+  <div class="box">
+    <h2>Trade Analytics (Paper)</h2>
+    <div class="table-scroll">
     <table id="tradeTable">
       <thead>
         <tr>
           <th>Time (EDT)</th><th>Dir</th><th>Regime</th>
           <th>Score</th><th>BW%</th><th>Vol%</th><th>OFI</th>
           <th>Entry</th><th>Exit</th><th>Exit Reason</th>
-          <th>P&amp;L</th><th>R Multiple</th><th>Duration</th>
+          <th>P&amp;L</th><th>R Multiple</th><th>Duration</th><th>Strategy</th>
         </tr>
       </thead>
       <tbody id="tradeTableBody"></tbody>
     </table>
+    </div>
     <div id="tradeEmpty" style="color:#8b949e;font-size:11px;padding:6px 0;display:none">No completed trades yet.</div>
   </div>
 </div>
@@ -224,6 +236,7 @@ _HTML = """<!DOCTYPE html>
 <div class="grid" style="grid-template-columns:1fr;padding-bottom:8px">
   <div class="box">
     <h2>Recent Evaluations</h2>
+    <div class="table-scroll">
     <table>
       <thead>
         <tr>
@@ -233,6 +246,7 @@ _HTML = """<!DOCTYPE html>
       </thead>
       <tbody id="evalTable"></tbody>
     </table>
+    </div>
   </div>
 </div>
 
@@ -502,6 +516,26 @@ async function refresh() {
     perfBox.style.display = 'none';
   }
 
+  // Strategy performance breakdown
+  const perStrat = d.per_strategy || {};
+  const stratIds = Object.keys(perStrat);
+  if (stratIds.length === 0) {
+    document.getElementById('strategy-perf').innerHTML = '<span style="color:#8b949e">No trades yet</span>';
+  } else {
+    const rows = stratIds.map(sid => {
+      const s = perStrat[sid];
+      const label = sid === 'compression_breakout' ? 'Compression' : sid === 'trend_continuation' ? 'Trend' : sid;
+      const wr  = s.win_rate != null ? s.win_rate.toFixed(1) + '%' : '—';
+      const pnl = s.total_pnl != null ? (s.total_pnl >= 0 ? '+' : '') + s.total_pnl.toFixed(2) : '—';
+      const pf  = s.profit_factor != null ? s.profit_factor.toFixed(2) : '—';
+      return `<tr><td>${label}</td><td>${s.total_trades}</td><td class="${s.total_pnl>=0?'pos':'neg'}">${pnl}</td><td>${wr}</td><td>${pf}</td></tr>`;
+    }).join('');
+    document.getElementById('strategy-perf').innerHTML =
+      `<table style="width:100%;font-size:0.85em"><thead><tr>
+        <th>Strategy</th><th>Trades</th><th>PnL</th><th>Win%</th><th>PF</th>
+      </tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
   // Trade analytics table
   const trades = d.trades || [];
   const tradeEmpty = document.getElementById('tradeEmpty');
@@ -519,6 +553,9 @@ async function refresh() {
       const rCls     = t.r_multiple >= 0 ? 'pos' : 'neg';
       const exitColor = _EXIT_COLORS[t.exit_reason] || '#8b949e';
       const ofiSign  = t.ofi >= 0 ? '+' : '';
+      const stratLabel = t.strategy_id === 'compression_breakout' ? 'CB'
+                       : t.strategy_id === 'trend_continuation'   ? 'TC'
+                       : t.strategy_id || '—';
       return `<tr>
         <td style="white-space:nowrap">${dateStr} ${timeStr}</td>
         <td style="color:${dirColor};font-weight:600">${t.direction.toUpperCase()}</td>
@@ -533,6 +570,7 @@ async function refresh() {
         <td class="${pnlCls}">${t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(4)}</td>
         <td class="${rCls}" style="font-weight:600">${t.r_multiple >= 0 ? '+' : ''}${t.r_multiple.toFixed(2)}R</td>
         <td>${t.duration_min}min</td>
+        <td style="color:#8b949e;font-weight:600">${stratLabel}</td>
       </tr>`;
     }).join('');
   }

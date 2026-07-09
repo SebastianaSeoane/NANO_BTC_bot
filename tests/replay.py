@@ -20,7 +20,6 @@ sys.path.insert(0, ".")
 
 from feature_store import FeatureEngine
 from models import Candle, MarketSnapshot, Trade
-from research import ResearchEngine
 from signal_engine import SignalEngine
 
 
@@ -230,15 +229,22 @@ def pipeline_replay(
 ) -> ReplaySummary:
     """
     Run a list of MarketSnapshots through the full signal pipeline:
-        FeatureStore  →  ResearchEngine  →  SignalEngine
+        FeatureStore  →  StrategyRouter  →  SignalEngine
     Returns a ReplaySummary with counts aggregated across all snapshots.
     """
     if config is None:
         config = MockConfig()
 
-    feature_store = FeatureEngine()
-    research_engine = ResearchEngine()
-    signal_engine = SignalEngine(config)
+    from compression_breakout import CompressionBreakoutStrategy
+    from trend_continuation import TrendContinuationStrategy
+    from strategy_router import StrategyRouter
+
+    feature_store   = FeatureEngine()
+    strategy_router = StrategyRouter([
+        CompressionBreakoutStrategy(has_funding=False),
+        TrendContinuationStrategy(),
+    ])
+    signal_engine   = SignalEngine(config)
 
     summary = ReplaySummary()
     summary.total_events = len(snapshots)
@@ -250,8 +256,8 @@ def pipeline_replay(
             summary.signals_rejected += 1
             continue
 
-        research = research_engine.analyse(features)
-        signal = signal_engine.evaluate(research, open_position=None, snapshot=snap)
+        router_result = strategy_router.evaluate_all(features)
+        signal = signal_engine.evaluate(router_result, open_position=None, snapshot=snap)
 
         if signal is not None:
             summary.signals_generated += 1
