@@ -193,3 +193,76 @@ def test_restore_state_does_not_affect_future_bars_if_no_new_data():
     fe_b.restore_state(fe_a.get_state())
     feats = _compute_features(mde_b, fe_b)
     assert feats is not None
+
+
+# ---------------------------------------------------------------------------
+# 7. Checkpoint restore with pre-populated histories (else branch in compute)
+# ---------------------------------------------------------------------------
+
+def test_checkpoint_restore_with_populated_histories():
+    """After restoring a checkpoint that contains non-empty bandwidth/volume/ATR
+    histories, feature outputs must be bit-identical to the original engine.
+
+    This exercises the ``else`` branch in FeatureEngine.compute() — the branch
+    that appends to pre-existing histories rather than calling _seed_histories().
+    The existing test (test_get_state_restore_state_produces_identical_features)
+    saves state *before* any compute() call, so histories are always empty in
+    that checkpoint.  Here we call compute() first to seed the histories, save
+    the state with ~23 populated entries, then verify restore fidelity.
+    """
+    # Feed 70 candles → 23 3m bars
+    mde, fe = _feed_direct(70)
+
+    # Call compute() to seed _bandwidth_history, _volume_history, _atr_history
+    _ = _compute_features(mde, fe)
+
+    # Save state — histories are now non-empty
+    mde_state = mde.get_state()
+    fe_state = fe.get_state()
+
+    # Verify histories are non-empty in the serialised checkpoint
+    assert len(json.loads(json.dumps(fe_state))["bandwidth_history"]) > 0, (
+        "bandwidth_history must be non-empty after compute() to exercise the else branch"
+    )
+
+    # Restore onto fresh instances
+    mde_b = MarketDataEngine()
+    fe_b = FeatureEngine()
+    mde_b.restore_state(mde_state)
+    fe_b.restore_state(fe_state)
+
+    # Feed one more 1-min candle to BOTH symmetrically (same approach as the
+    # existing test — candle i=70 does not emit a new 3m bar, so new_bar=False)
+    next_candle = _make_1m_candle(70)
+    mde._apply_candle(next_candle)
+    mde_b._apply_candle(next_candle)
+
+    # Compute features from both
+    feats_a = _compute_features(mde, fe)
+    assert feats_a is not None, (
+        "Expected non-None features: 23 3m bars is sufficient for compute()"
+    )
+    feats_b = _compute_features(mde_b, fe_b)
+    assert feats_b is not None, (
+        "Expected non-None features from restored engine"
+    )
+
+    # Assert bit-identical outputs
+    assert abs(feats_a.atr_14 - feats_b.atr_14) < 1e-9, (
+        f"ATR mismatch: {feats_a.atr_14} vs {feats_b.atr_14}"
+    )
+    assert abs(feats_a.bb_upper - feats_b.bb_upper) < 1e-9, (
+        f"BB upper mismatch: {feats_a.bb_upper} vs {feats_b.bb_upper}"
+    )
+    assert abs(feats_a.bb_lower - feats_b.bb_lower) < 1e-9, (
+        f"BB lower mismatch: {feats_a.bb_lower} vs {feats_b.bb_lower}"
+    )
+    assert abs(feats_a.bandwidth_percentile - feats_b.bandwidth_percentile) < 1e-9, (
+        f"Bandwidth percentile mismatch: {feats_a.bandwidth_percentile} vs {feats_b.bandwidth_percentile}"
+    )
+    assert abs(feats_a.atr_percentile - feats_b.atr_percentile) < 1e-9, (
+        f"ATR percentile mismatch: {feats_a.atr_percentile} vs {feats_b.atr_percentile}"
+    )
+    assert abs(feats_a.volume_percentile - feats_b.volume_percentile) < 1e-9, (
+        f"Volume percentile mismatch: {feats_a.volume_percentile} vs {feats_b.volume_percentile}"
+    )

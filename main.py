@@ -312,6 +312,7 @@ async def main() -> None:
         "Startup complete: source=%s bars=%d init_time=%.2fs",
         _startup_result.source, _startup_result.bars_loaded, _startup_result.init_time_s,
     )
+    dashboard.set_startup_result(_startup_result)
 
     # ── Subscribe to live feed (AFTER warmup) ─────────────────────────────────
     await gateway.subscribe(CHANNELS)
