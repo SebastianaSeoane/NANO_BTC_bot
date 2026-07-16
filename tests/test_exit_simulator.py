@@ -12,11 +12,11 @@ from exit_simulator import (
     simulate_exp_c, simulate_exp_d, compute_stats, _leg_fee,
 )
 
-_TRADES_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs", "trades.jsonl")
+_TRADES_PATH = os.path.join(os.path.dirname(__file__), "fixtures", "trades_snapshot_45.jsonl")
 
 pytestmark = pytest.mark.skipif(
     not os.path.exists(_TRADES_PATH),
-    reason="logs/trades.jsonl not present",
+    reason="tests/fixtures/trades_snapshot_45.jsonl not present",
 )
 
 
@@ -26,39 +26,36 @@ def positions():
 
 
 def test_position_count(positions):
-    """37 positions reconstructed from trades.jsonl (snapshot Jul 2026).
+    """35 positions reconstructed from the frozen 45-record fixture
+    (tests/fixtures/trades_snapshot_45.jsonl, captured 2026-07-16).
 
-    NOTE: This test is a data snapshot — update the expected count as trades accumulate.
-    The exit_simulator treats each trade record as a separate position for records
-    beyond the P09/P12 groups. TP1/TP2/Runner partial-close records each count as
-    one 'position'; this is a known limitation of the research tool.
+    This fixture is frozen — it will NOT change as new trades accumulate in
+    the live logs/trades.jsonl. If this ever needs to represent a larger
+    sample, re-freeze the fixture deliberately and update this count.
     """
-    assert len(positions) == 37
+    assert len(positions) == 35
 
 
 def test_exit_type_counts(positions):
-    """8 BE stops, 15 full stops, 14 TP hits (snapshot Jul 2026).
-
-    NOTE: Update as trades accumulate. TP_HIT includes TP1/TP2/Runner-Stop partial
-    close records because exit_simulator classifies by exit_reason keywords.
-    """
+    """8 BE stops, 18 full stops, 9 TP hits (frozen fixture, 2026-07-16)."""
     be  = sum(1 for p in positions if p.exit_type == "BE_STOP")
     fs  = sum(1 for p in positions if p.exit_type == "FULL_STOP")
     tp  = sum(1 for p in positions if p.exit_type == "TP_HIT")
     assert be == 8
-    assert fs == 15
-    assert tp == 14
+    assert fs == 18
+    assert tp == 9
 
 
 def test_baseline_total_r(positions):
-    """Baseline total R at N=37 (snapshot Jul 2026, ~-0.532R ± 0.02 for rounding).
+    """Baseline (gross, no fees) total R on the frozen 45-record fixture.
 
-    NOTE: Update expected value as trades accumulate. Significant improvement from
-    N=17 (-4.445R) driven by better trade quality in Jul 14–15 2026.
+    This is simulate_baseline()'s output — unchanged by the fee-awareness
+    added in this same batch of work (fee_r is a separate, additive field;
+    see test_baseline_fee_adjusted_total_r for the fee-adjusted figure).
     """
     r_list = simulate_baseline(positions)
     total_r = sum(r_list)
-    assert abs(total_r - (-0.532)) < 0.025, f"Expected ~-0.532, got {total_r:.3f}"
+    assert abs(total_r - (-8.340)) < 0.01, f"Expected ~-8.340, got {total_r:.3f}"
 
 
 def test_full_stop_corrected_r(positions):
@@ -159,15 +156,26 @@ def test_exp_d_improves_total_r_most(positions):
     assert exp_d_r > baseline
 
 
-def test_exp_d_achieves_positive_expectancy(positions):
-    """Exp D (60-min time exit) reaches positive total R at N=37.
+def test_exp_d_still_negative_at_n35_with_corrected_grouping():
+    """Exp D (60-min time exit) does NOT reach positive expectancy once
+    reconstruction correctly groups all 35 positions.
 
-    At N=17 this was still negative (-2.014R). By N=37 the strategy has improved enough
-    that the 60-min time-exit experiment crosses into positive territory (+1.9R).
-    This validates the exit simulation showing time exits are the highest-leverage fix.
+    An earlier version of this test (against a stale hardcoded 37-position
+    manifest that mis-grouped several trades) claimed Exp D crossed into
+    positive territory (+1.9R). That was an artifact of the stale manifest,
+    not a real result. With correct grouping, Exp D remains solidly negative
+    (-6.105R) — it is still the best-performing experiment tested (see
+    test_exp_d_improves_total_r_most), but "best" is not the same as
+    "profitable." Do not treat this as evidence the strategy works.
     """
+    positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
     exp_d_r = sum(r.simulated_r for r in simulate_exp_d(positions, 60.0))
-    assert exp_d_r > 0, f"Exp D should be positive at N=37, got {exp_d_r:.3f}R"
+    assert exp_d_r < 0, (
+        f"Expected Exp D still negative (-6.105R) at N=35 with corrected "
+        f"grouping, got {exp_d_r:.3f}R — if this is now positive, verify "
+        f"the grouping fix didn't introduce a bug before trusting it."
+    )
+    assert abs(exp_d_r - (-6.105)) < 0.01
 
 
 def test_leg_fee_uses_logged_fees_field_when_present():
