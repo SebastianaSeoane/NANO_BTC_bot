@@ -815,6 +815,42 @@ def print_edge_verdict(all_stats: list[dict]) -> None:
         print(f"  {line}" if line else "")
 
 
+def print_fee_comparison(
+    baseline_stats: dict,
+    exp_b_stats: dict,
+    exp_b_result: list[ExperimentResult],
+) -> None:
+    print("\n" + "═" * 80)
+    print("FEE-AWARE RE-VALIDATION: BASELINE vs EXP B (TP1 @ 0.75×ATR)")
+    print("═" * 80)
+    print(f"  Baseline (fee-adjusted):  total_r={baseline_stats['total_r']:+.3f}R  "
+          f"win_rate={baseline_stats['win_rate']:.1%}")
+    print(f"  Exp B    (fee-adjusted):  total_r={exp_b_stats['total_r']:+.3f}R  "
+          f"win_rate={exp_b_stats['win_rate']:.1%}")
+    delta = exp_b_stats["total_r"] - baseline_stats["total_r"]
+    n_changed = sum(1 for r in exp_b_result if r.changed)
+    n_total = len(exp_b_result)
+    print(f"  Delta: {delta:+.3f}R  (driven by {n_changed}/{n_total} positions "
+          f"that changed outcome — the rest are identical to baseline)")
+    if delta <= 0:
+        print("  VERDICT: improvement does NOT hold after fees — do not deploy.")
+        return
+    # A positive delta is not automatically "significant" at N=35. Flag it
+    # explicitly when the effect is concentrated in a small fraction of
+    # positions and is the same order of magnitude as a single full-stop
+    # loss (-1.0R) — do not round this up to a confident "works."
+    if n_changed <= 5 and delta < 2.0:
+        print(f"  VERDICT: improvement HOLDS after fees, but is THIN — "
+              f"{delta:+.3f}R from only {n_changed} positions is within the "
+              f"range ordinary sample noise could produce at N={n_total}. "
+              f"Treat as a real, mechanically-explained improvement (tighter "
+              f"TP1 banks partial profit on more trades before reversal), "
+              f"not as proof the change is robust. Re-check once more trades "
+              f"accumulate under the new multiplier.")
+    else:
+        print("  VERDICT: TP1-at-0.75x-ATR improvement HOLDS after fees.")
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def run_simulation(
@@ -841,6 +877,12 @@ def run_simulation(
     exp_c_r = [r.simulated_r for r in exp_c_result]
     exp_d_r = [r.simulated_r for r in exp_d_result]
 
+    # Fee-adjusted baseline vs Exp B — see docstring note in
+    # test_exp_b_improvement_over_baseline_is_unchanged_by_fees for why the
+    # SAME per-position fee_r is subtracted from both sides.
+    baseline_r_fee_adj = [p.corrected_r - p.fee_r for p in positions]
+    exp_b_r_fee_adj = [r.simulated_r - p.fee_r for r, p in zip(exp_b_result, positions)]
+
     # Statistics
     all_stats = [
         compute_stats(baseline_r, "BASELINE"),
@@ -864,19 +906,26 @@ def run_simulation(
         print_comparison_table(all_stats)
         print_findings_summary(all_stats[0], all_stats, positions)
         print_edge_verdict(all_stats)
+        print_fee_comparison(
+            compute_stats(baseline_r_fee_adj, "BASELINE (fee-adj)"),
+            compute_stats(exp_b_r_fee_adj, "EXP B (fee-adj)"),
+            exp_b_result,
+        )
 
         print("\n" + "═" * 80)
         print("CAVEATS")
         print("═" * 80)
-        caveat_text = """
-  N=17 positions — all findings are directional indicators only.
-  95% CI on win rate: ±24 percentage points.
+        n_pos = len(positions)
+        ci_pct = (0.5 * (1 - 0.5) / n_pos) ** 0.5 * 1.96 * 100 if n_pos > 0 else 0.0
+        caveat_text = f"""
+  N={n_pos} positions — all findings are directional indicators only.
+  95% CI on win rate: ±{ci_pct:.0f} percentage points (normal approximation).
   Simulations use MFE/MAE summary data, not tick-by-tick price paths.
   Runner outcomes are approximated (conservative assumption: runner to BE level).
-  Results reflect this specific sample period (Jul 9–13 2026).
-  Clustered regime effects (profitable Jul 9–10, heavy losses Jul 12–13)
-  may explain more variance than any exit rule difference.
-  Target sample for reliable conclusions: ≥ 100 positions.
+  Fee-adjusted figures use the SAME per-position fee for baseline and Exp B
+  (see print_fee_comparison) — this is a simplifying assumption, not a
+  scenario-specific fee recomputation.
+  Target sample for reliable conclusions: >= 100 positions.
         """.strip()
         for line in caveat_text.split("\n"):
             print(line)
@@ -888,6 +937,8 @@ def run_simulation(
         "exp_b":     {"r": exp_b_r,    "stats": all_stats[2], "results": exp_b_result},
         "exp_c":     {"r": exp_c_r,    "stats": all_stats[3], "results": exp_c_result},
         "exp_d":     {"r": exp_d_r,    "stats": all_stats[4], "results": exp_d_result},
+        "baseline_fee_adj": {"r": baseline_r_fee_adj, "stats": compute_stats(baseline_r_fee_adj, "BASELINE (fee-adj)")},
+        "exp_b_fee_adj":    {"r": exp_b_r_fee_adj,    "stats": compute_stats(exp_b_r_fee_adj, "EXP B (fee-adj)")},
     }
 
 

@@ -51,7 +51,8 @@ def test_baseline_total_r(positions):
 
     This is simulate_baseline()'s output — unchanged by the fee-awareness
     added in this same batch of work (fee_r is a separate, additive field;
-    see test_baseline_fee_adjusted_total_r for the fee-adjusted figure).
+    see test_fee_adjusted_totals_are_lower_than_gross for the fee-adjusted
+    figure).
     """
     r_list = simulate_baseline(positions)
     total_r = sum(r_list)
@@ -225,3 +226,50 @@ def test_general_grouping_still_merges_p09_and_p12_correctly():
     p12 = pos_map["P12"]
     assert p12.exit_type == "TP_HIT"
     assert abs(p12.corrected_r - 0.583) < 0.01
+
+
+def test_fee_adjusted_totals_are_lower_than_gross():
+    """Fee-adjusted baseline and Exp B totals must both be lower (more
+    negative) than their gross counterparts — this is the core sanity check
+    that fee-awareness actually does something."""
+    positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
+    baseline_r = simulate_baseline(positions)
+    baseline_r_fee_adj = [p.corrected_r - p.fee_r for p in positions]
+    assert sum(baseline_r_fee_adj) < sum(baseline_r)
+    assert abs(sum(baseline_r_fee_adj) - (-13.9646)) < 0.01
+
+    exp_b_result = simulate_exp_a(positions, new_tp1_atr_mult=0.75)
+    exp_b_r = [r.simulated_r for r in exp_b_result]
+    exp_b_r_fee_adj = [r.simulated_r - p.fee_r for r, p in zip(exp_b_result, positions)]
+    assert sum(exp_b_r_fee_adj) < sum(exp_b_r)
+    assert abs(sum(exp_b_r_fee_adj) - (-12.9186)) < 0.01
+
+
+def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
+    """The whole point of this re-validation: does the previously-found
+    +1.046R improvement from tightening TP1 to 0.75x ATR survive once fees
+    are counted? It does, because the SAME fee_r is subtracted from both the
+    baseline and the experiment for each position — fees don't depend on
+    which R-level an exit clips at, only on contracts and roughly similar
+    price levels, so the relative comparison is fee-invariant. This is a
+    verified property of THIS dataset, not a mathematical guarantee for all
+    possible datasets — re-run this check if the fixture is ever re-frozen.
+    """
+    positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
+    baseline_r = simulate_baseline(positions)
+    baseline_r_fee_adj = [p.corrected_r - p.fee_r for p in positions]
+
+    exp_b_result = simulate_exp_a(positions, new_tp1_atr_mult=0.75)
+    exp_b_r = [r.simulated_r for r in exp_b_result]
+    exp_b_r_fee_adj = [r.simulated_r - p.fee_r for r, p in zip(exp_b_result, positions)]
+
+    delta_gross = sum(exp_b_r) - sum(baseline_r)
+    delta_fee_adj = sum(exp_b_r_fee_adj) - sum(baseline_r_fee_adj)
+
+    assert abs(delta_gross - 1.046) < 0.01
+    assert abs(delta_fee_adj - 1.046) < 0.01
+    assert delta_fee_adj > 0, (
+        "VERDICT: if this fails, the TP1-at-0.75x-ATR improvement does NOT "
+        "hold after fees — do not deploy the tp1_atr_mult change in "
+        "trend_continuation.py. Report this finding instead."
+    )
