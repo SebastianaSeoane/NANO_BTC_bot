@@ -4,11 +4,13 @@ import logging
 import time
 
 from models import Signal
+from regime import classify_regime   # single source of truth (Phase 3)
 from strategy_base import RouterResult
 
 logger = logging.getLogger(__name__)
 
-_PENDING_TIMEOUT = 30.0
+_PENDING_TIMEOUT       = 30.0
+_POST_STOP_COOLDOWN_S  = 25 * 60   # 25 minutes after a full -1R stop (fsm_exit_state=ENTERED)
 
 
 class SignalEngine:
@@ -18,6 +20,7 @@ class SignalEngine:
         self._last_trade_ts: float = 0.0
         self._pending: bool = False
         self._pending_since: float = 0.0
+        self._stop_cooldown_until: float = 0.0   # monotonic deadline for post-stop cooldown
 
     def mark_accepted(self) -> None:
         self._pending = True
@@ -27,13 +30,15 @@ class SignalEngine:
         self._last_trade_ts = time.monotonic()
         self._pending = False
 
-    @staticmethod
-    def _regime_label(atr_pct: float, bw_pct: float) -> str:
-        if atr_pct < 33 and bw_pct < 33:
-            return "A"
-        if atr_pct > 66 or bw_pct > 66:
-            return "C"
-        return "B"
+    def record_stop_loss(self) -> None:
+        """Start 25-minute cooldown after a full stop (fsm_exit_state=ENTERED, exit_reason='Stop').
+
+        Prevents same or opposite direction reentry into a market that just invalidated
+        the signal. Every whipsaw and same-direction reentry in 20-trade history occurred
+        within 20 minutes of a full stop.
+        """
+        self._stop_cooldown_until = time.monotonic() + _POST_STOP_COOLDOWN_S
+        logger.info("[COOLDOWN] Post-stop cooldown active for %dm", _POST_STOP_COOLDOWN_S // 60)
 
     def evaluate(
         self,
@@ -47,9 +52,11 @@ class SignalEngine:
         cfg = self._config
         sel = result.selected
 
+        regime = (sel.regime if sel else classify_regime(f))
+
         _base: dict = {
             "ts":                  time.time(),
-            "regime":              sel.regime.label if sel else self._regime_label(f.atr_percentile, f.bandwidth_percentile),
+            "regime":              regime.label,
             "squeeze":             False,   # legacy field; meaning moved to strategies
             "long_score":          sel.confidence if sel and sel.direction == "long"  else 0.0,
             "short_score":         sel.confidence if sel and sel.direction == "short" else 0.0,
@@ -86,9 +93,15 @@ class SignalEngine:
             reject("open_position", "open_position")
             return None
 
-        # Cooldown
+        # Inter-trade cooldown
         if time.monotonic() - self._last_trade_ts < cfg.MIN_TRADE_INTERVAL_S:
             reject("cooldown", "cooldown")
+            return None
+
+        # Post-stop cooldown: 25 minutes after a full -1R stop
+        if time.monotonic() < self._stop_cooldown_until:
+            remaining_m = (self._stop_cooldown_until - time.monotonic()) / 60
+            reject(f"post_stop_cooldown_{remaining_m:.0f}m", "post_stop_cooldown")
             return None
 
         # No strategy triggered
@@ -141,4 +154,10 @@ class SignalEngine:
             research=None,
             rejection_reason=None,
             strategy_id=sel.strategy_id,
+            # Phase 4: propagate TP multipliers from StrategyResult so RiskManager
+            # can use strategy-defined targets instead of hardcoded constants.
+            tp1_atr_mult=sel.tp1_atr_mult,
+            tp2_atr_mult=sel.tp2_atr_mult,
+            # Phase 5: carry strategy diagnostic for research ledger logging
+            diagnostic=sel.diagnostic,
         )

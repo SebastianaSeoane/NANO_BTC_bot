@@ -34,6 +34,7 @@ def _config() -> MagicMock:
     cfg = MagicMock()
     cfg.MAX_LEVERAGE = 3.0
     cfg.LIQ_SAFETY_RATIO = 0.30
+    cfg.RISK_PCT = 0.01   # tests verify sizing logic; production .env uses 0.005
     return cfg
 
 

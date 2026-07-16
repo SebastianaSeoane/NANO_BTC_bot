@@ -7,6 +7,10 @@ from strategy_base import BaseStrategy, StrategyResult
 
 _STRATEGY_ID = "compression_breakout"
 
+# Suspended: CB score (avg 82.9 winners vs 82.6 losers) has zero discriminating power
+# across 19 trades. Re-enable once entry signal quality is understood.
+_SUSPENDED = True
+
 
 class CompressionBreakoutStrategy(BaseStrategy):
     """Compression breakout: fires only when bandwidth_percentile < 10 (squeeze).
@@ -24,6 +28,9 @@ class CompressionBreakoutStrategy(BaseStrategy):
         return _STRATEGY_ID
 
     def analyse(self, features: FeatureSnapshot) -> StrategyResult | None:
+        if _SUSPENDED:
+            return None
+
         result = self._engine.analyse(features)
 
         # Hard squeeze gate — identical to original signal_engine.py line 84

@@ -1,7 +1,15 @@
 # tests/test_compression_breakout.py
+import pytest
+import compression_breakout as _cb_module
 from compression_breakout import CompressionBreakoutStrategy
 from strategy_base import StrategyResult
 from models import FeatureSnapshot
+
+
+# Tests verify strategy logic independent of the runtime suspension flag.
+@pytest.fixture(autouse=True)
+def _unsuspend(monkeypatch):
+    monkeypatch.setattr(_cb_module, "_SUSPENDED", False)
 
 
 def _features(**overrides) -> FeatureSnapshot:

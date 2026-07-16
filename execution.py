@@ -60,6 +60,20 @@ class ExecutionEngine:
             if order.status == "open":
                 order.status = "cancelled"
 
+    def prune_closed_orders(self, max_age_s: float = 3600.0) -> None:
+        """Remove filled/cancelled orders older than max_age_s to bound dict growth.
+
+        Called after each position closes. Orders newer than max_age_s are kept
+        so that any in-flight cancel/fill race can still find the order.
+        """
+        cutoff = time.monotonic() - max_age_s
+        to_remove = [
+            oid for oid, o in self.paper_orders.items()
+            if o.status != "open" and o.placed_at < cutoff
+        ]
+        for oid in to_remove:
+            del self.paper_orders[oid]
+
     def check_fills(self, trades: list[Trade]) -> list[tuple[str, float]]:
         filled: list[tuple[str, float]] = []
         for order_id, order in list(self.paper_orders.items()):

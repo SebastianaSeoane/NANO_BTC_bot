@@ -1,0 +1,92 @@
+========================================================================
+SHADOW PYRAMIDING RESEARCH REPORT — PMMS-1 PAPER TRIAL
+Generated: 2026-07-14 00:36 UTC
+Trades analysed: 27
+Classification: Research Only — No Production Changes
+========================================================================
+
+PRICE-PATH COVERAGE
+----------------------------------------
+  Trades with price-path bars:  27 / 27
+  Avg bars per trade:           51
+  Bar resolution:               ~60s (basis_update cadence)
+
+TRADE BEHAVIOUR OBSERVATIONS (all trades with geometry)
+----------------------------------------
+  Trades that reached +1R:        10 / 27  (37%)
+  Trades that reached +2R:        4 / 27  (14%)
+
+  Of trades that reached +1R:
+    Continued immediately (≥3 bars above +1R): 3
+    Revisited entry before +1R:                9
+    Formed higher low after +1R:               6
+    Exploded to +2R within 5 bars:             1
+    Avg time above +1R:                        19.9 min
+
+MODEL RESULTS
+----------------------------------------
+NOTE: incremental_r is expressed in units of the BASE trade risk.
+      Positive incremental_r = adding improved the trade.
+      return_on_add_capital  = add_pnl / add_risk (efficiency of extra capital).
+
+  Add 25% at +1R (shared stop)
+  ────────────────────────────────────────────────────────────
+  Trades triggered:            10 / 27  (trigger rate 37%)
+  Avg base R (triggered set):  +1.328R
+  Avg combined R:              +1.410R
+  *** Avg incremental R:       +0.082R  ***
+  Total incremental R:         +0.818R
+  Total incremental P&L:       $+2.32
+
+  Add win rate:                80%
+  Avg add R (winner):          +0.308R
+  Avg add R (loser):           -0.414R
+  Best add outcome:            +1.000R
+  Worst add outcome:           -0.424R
+  Avg return on add capital:   +0.164R
+  Avg additional capital:      $15.15
+
+  Add 25% at +2R (shared stop)
+  ────────────────────────────────────────────────────────────
+  Trades triggered:            4 / 27  (trigger rate 15%)
+  Avg base R (triggered set):  +1.265R
+  Avg combined R:              +1.085R
+  *** Avg incremental R:       -0.180R  ***
+  Total incremental R:         -0.721R
+  Total incremental P&L:       $-29.44
+
+  Add win rate:                0%
+  Avg add R (winner):          +0.000R
+  Avg add R (loser):           -0.245R
+  Best add outcome:            -0.038R
+  Worst add outcome:           -0.333R
+  Avg return on add capital:   -0.245R
+  Avg additional capital:      $29.11
+
+  Add 25% at first ATR trail ratchet after TP1 (shared stop)
+  ────────────────────────────────────────────────────────────
+  Trades triggered:            6 / 27  (trigger rate 22%)
+  Avg base R (triggered set):  +1.656R
+  Avg combined R:              +1.696R
+  *** Avg incremental R:       +0.040R  ***
+  Total incremental R:         +0.240R
+  Total incremental P&L:       $-4.39
+
+  Add win rate:                50%
+  Avg add R (winner):          +0.302R
+  Avg add R (loser):           -0.177R
+  Best add outcome:            +0.600R
+  Worst add outcome:           -0.200R
+  Avg return on add capital:   +0.062R
+  Avg additional capital:      $19.12
+
+========================================================================
+STATISTICAL CAVEAT
+  N = 27 trades.  Confidence intervals are wide at this sample size.
+  Do not draw strategy conclusions until N ≥ 30–50.
+  This report is purely observational.
+========================================================================
+
+DO NOT modify production code based on these results.
+DO NOT implement live pyramiding based on this report.
+Evidence is being collected.  Conclusions come later.

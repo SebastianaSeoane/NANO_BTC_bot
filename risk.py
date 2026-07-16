@@ -35,7 +35,7 @@ class RiskManager:
         equity = f.equity
         atr = f.atr_14
 
-        risk_dollars = equity * 0.01
+        risk_dollars = equity * cfg.RISK_PCT
         stop_distance = atr * regime.stop_mult
 
         if stop_distance <= 0:
@@ -56,15 +56,17 @@ class RiskManager:
         notional_usd = contracts * notional_per_c
         leverage     = notional_usd / equity
 
-        # Stop & TP
+        # Stop & TP — multipliers come from the strategy via Signal (Phase 4)
+        tp1_mult = signal.tp1_atr_mult
+        tp2_mult = signal.tp2_atr_mult
         if signal.direction == "long":
             initial_stop = entry_price - stop_distance
-            tp1 = entry_price + atr * 1.5
-            tp2 = entry_price + atr * 3.0
+            tp1 = entry_price + atr * tp1_mult
+            tp2 = entry_price + atr * tp2_mult
         else:
             initial_stop = entry_price + stop_distance
-            tp1 = entry_price - atr * 1.5
-            tp2 = entry_price - atr * 3.0
+            tp1 = entry_price - atr * tp1_mult
+            tp2 = entry_price - atr * tp2_mult
 
         # Liquidation safety check
         liq_distance = mark_price / leverage if leverage > 0 else float("inf")

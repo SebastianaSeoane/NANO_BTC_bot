@@ -53,6 +53,25 @@ class DiagnosticsCollector:
 
         os.makedirs(log_dir, exist_ok=True)
         self._log_fh = open(os.path.join(log_dir, "diagnostics.jsonl"), "a", buffering=1)
+        self._shadow_log_path = os.path.join(log_dir, "shadow_trades.jsonl")
+        self._shadow_log_fh = open(self._shadow_log_path, "a", buffering=1)
+        self._load_shadow_history()
+
+    def _load_shadow_history(self) -> None:
+        if not os.path.exists(self._shadow_log_path):
+            return
+        try:
+            with open(self._shadow_log_path) as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        self._shadow_closed.append(json.loads(line))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     # ── ingest ────────────────────────────────────────────────────────────────
 
@@ -88,6 +107,7 @@ class DiagnosticsCollector:
     def record_shadow_close(self, trade: dict) -> None:
         self._shadow_closed.append(trade)
         self._shadow_open_count = max(0, self._shadow_open_count - 1)
+        self._shadow_log_fh.write(json.dumps(trade) + "\n")
 
     # ── query ─────────────────────────────────────────────────────────────────
 
@@ -150,7 +170,8 @@ class DiagnosticsCollector:
         }
 
     def close(self) -> None:
-        try:
-            self._log_fh.close()
-        except Exception:
-            pass
+        for fh in (self._log_fh, self._shadow_log_fh):
+            try:
+                fh.close()
+            except Exception:
+                pass
