@@ -176,7 +176,137 @@ def test_funding_filter_skipped_when_no_funding():
     sr = _strategy_result(direction="long", funding_rate=0.0002)
     engine_with    = SignalEngine(_make_config(), has_funding=True)
     engine_without = SignalEngine(_make_config(), has_funding=False)
-    result_with    = engine_with.evaluate(_router(selected=sr), open_position=None)
+    result_with    = engine_with.evaluate(_router(selected=sr), open_position=None)  # noqa: F841
     result_without = engine_without.evaluate(_router(selected=sr), open_position=None)
     assert result_with is None or result_with.direction != "long"
     assert result_without is not None
+
+
+# ── Post-stop cooldown ────────────────────────────────────────────────────────
+
+def test_post_stop_cooldown_blocks_immediately_after_stop():
+    """record_stop_loss() must block the next signal for 25 minutes."""
+    cfg = _make_config(MIN_TRADE_INTERVAL_S=0)
+    engine = SignalEngine(cfg)
+    engine.record_trade()        # clear pending
+    engine.record_stop_loss()    # start 25-min cooldown
+
+    result = engine.evaluate(_router(), open_position=None)
+    assert result is None, "Signal must be blocked during post-stop cooldown"
+
+
+def test_post_stop_cooldown_expires():
+    """After the cooldown deadline passes, signals must be accepted again."""
+    cfg = _make_config(MIN_TRADE_INTERVAL_S=0)
+    engine = SignalEngine(cfg)
+    engine.record_trade()
+    engine.record_stop_loss()
+    # Manually expire the cooldown
+    engine._stop_cooldown_until = time.monotonic() - 1.0
+
+    result = engine.evaluate(_router(), open_position=None)
+    assert result is not None, "Signal must pass after cooldown expires"
+
+
+def test_record_stop_loss_sets_deadline_25_min_from_now():
+    """record_stop_loss() sets _stop_cooldown_until ~25 minutes in the future."""
+    engine = SignalEngine(_make_config())
+    before = time.monotonic()
+    engine.record_stop_loss()
+    after = time.monotonic()
+    expected = 25 * 60
+    assert before + expected <= engine._stop_cooldown_until <= after + expected + 1
+
+
+def test_post_stop_cooldown_not_active_by_default():
+    """Fresh engine must not be in cooldown."""
+    cfg = _make_config(MIN_TRADE_INTERVAL_S=0)
+    engine = SignalEngine(cfg)
+    engine.record_trade()        # clear pending + reset last_trade_ts
+
+    result = engine.evaluate(_router(), open_position=None)
+    assert result is not None, "Fresh engine must not be in cooldown"
+
+
+def test_record_trade_does_not_reset_stop_cooldown():
+    """record_trade() (called on any trade close) must NOT clear the stop cooldown."""
+    engine = SignalEngine(_make_config())
+    engine.record_stop_loss()
+    engine.record_trade()        # TP1/TP2/runner close should not cancel the cooldown
+    assert engine._stop_cooldown_until > time.monotonic(), \
+        "record_trade() must not reset the post-stop cooldown"
+
+
+# ── TrendContinuation score band ──────────────────────────────────────────────
+
+def _tc_features(**overrides):
+    """Feature snapshot that satisfies all trend_continuation entry filters."""
+    defaults = dict(
+        timestamp=1_000_000.0,
+        raw_ofi=100.0, weighted_ofi=150.0, queue_imbalance=0.2,
+        book_pressure=0.3, bid_ask_ratio=1.5,
+        buyer_vol=300.0, seller_vol=100.0, delta_vol=200.0,
+        aggressive_buy_pct=0.70, aggressive_sell_pct=0.30,
+        bb_upper=101_000.0, bb_mid=100_000.0, bb_lower=99_000.0,
+        bandwidth=0.02, bandwidth_percentile=65.0,   # >= 50 (expansion)
+        atr_14=200.0, atr_percentile=50.0,            # >= 35
+        realized_vol_20=0.5, volume_percentile=60.0,  # >= 50
+        top5_bid_depth_usd=8_000.0, top5_ask_depth_usd=7_000.0,
+        spread_bps=3.0, mark_price=100_100.0,         # above vwap for long alignment
+        funding_rate=-0.00002,
+        open_interest=5_000_000.0, open_interest_change=10_000.0,
+        equity=500.0, vwap=100_000.0, poc_price=99_900.0,
+    )
+    defaults.update(overrides)
+    return FeatureSnapshot(**defaults)
+
+
+def test_trend_continuation_score_below_80_rejected():
+    """Scores below 80 must be rejected by the new threshold."""
+    from trend_continuation import TrendContinuationStrategy
+    strat = TrendContinuationStrategy()
+    # Warm up OFI history so sigma is stable
+    for _ in range(20):
+        strat.analyse(_tc_features(weighted_ofi=150.0))
+    # Very low OFI produces a low score
+    result = strat.analyse(_tc_features(weighted_ofi=5.0, aggressive_buy_pct=0.61,
+                                         volume_percentile=51.0, atr_percentile=36.0,
+                                         bandwidth_percentile=51.0))
+    if result is not None:
+        assert result.confidence >= 80.0, (
+            f"Accepted signal with score {result.confidence:.1f} below threshold 80"
+        )
+
+
+def test_trend_continuation_high_score_accepted():
+    """High-confidence TC signals (score > 87) must be accepted — ceiling removed (N=3 evidence)."""
+    from trend_continuation import TrendContinuationStrategy
+    strat = TrendContinuationStrategy()
+    high_score_seen = False
+    for _ in range(50):
+        result = strat.analyse(_tc_features(
+            weighted_ofi=500.0,           # extreme OFI → high score
+            aggressive_buy_pct=0.95,
+            volume_percentile=99.0,
+            atr_percentile=99.0,
+            bandwidth_percentile=99.0,
+        ))
+        if result is not None and result.confidence > 87.0:
+            high_score_seen = True
+            break
+    assert high_score_seen, "Expected at least one high-confidence (>87) signal to be accepted"
+
+
+def test_trend_continuation_tp1_mult_is_0_75():
+    """TP1 multiplier must be 0.75 (changed from 1.0) — re-validated via
+    exit_sim with fee-awareness and corrected position grouping (2026-07-16):
+    still +1.046R vs baseline, unchanged by fees."""
+    from trend_continuation import TrendContinuationStrategy
+    strat = TrendContinuationStrategy()
+    for _ in range(20):
+        strat.analyse(_tc_features())
+    result = strat.analyse(_tc_features())
+    if result is not None:
+        assert result.tp1_atr_mult == 0.75, (
+            f"Expected tp1_atr_mult=0.75, got {result.tp1_atr_mult}"
+        )

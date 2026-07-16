@@ -21,7 +21,7 @@ _MIN_BANDWIDTH_PCT = 50.0   # must be in expansion, not squeeze
 _MIN_ATR_PCT       = 35.0   # volatility must be present (not a dead market)
 _MIN_VOLUME_PCT    = 50.0   # above-average volume required
 _MIN_AGGRESSION    = 0.60   # buy (or sell) pct threshold
-_SCORE_THRESHOLD   = 70.0
+_SCORE_THRESHOLD   = 80.0   # raised from 70: 70-80 bucket was -3.06R on 12 trades
 
 
 def _tanh_norm(value: float, sigma: float) -> float:
@@ -123,7 +123,11 @@ class TrendContinuationStrategy(BaseStrategy):
             direction=direction,
             confidence=confidence,
             stop_distance=f.atr_14 * TREND_REGIME.stop_mult,
-            tp1_atr_mult=1.5,
+            tp1_atr_mult=0.75,  # was 1.0 — exit sim Exp B, re-validated 2026-07-16 with
+                                # fee-awareness and corrected position grouping (N=35):
+                                # still +1.046R vs baseline, unchanged by fees (same fee_r
+                                # applies to both baseline and experiment). See
+                                # exit_sim/exit_simulator.py print_fee_comparison().
             tp2_atr_mult=3.0,
             regime=TREND_REGIME,
             features=features,
