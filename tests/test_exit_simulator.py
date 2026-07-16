@@ -185,3 +185,13 @@ def test_leg_fee_reconstructs_when_fees_field_absent():
     record = {"entry": 100_000.0, "exit": 99_700.0, "contracts": 5}
     expected = (100_000.0 + 99_700.0) * 5 * 0.01 * 0.0002
     assert abs(_leg_fee(record) - expected) < 1e-9
+
+
+def test_position_fee_r_is_positive_and_reduces_r():
+    """Every position must carry a positive fee_r (fees always cost something),
+    and corrected_r minus fee_r must be less than corrected_r."""
+    positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
+    for p in positions:
+        assert p.total_fee_usd > 0, f"{p.pos_id} has non-positive total_fee_usd"
+        assert p.fee_r > 0, f"{p.pos_id} has non-positive fee_r"
+        assert (p.corrected_r - p.fee_r) < p.corrected_r

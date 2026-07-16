@@ -134,11 +134,14 @@ class PositionRecord:
     corrected_r:   float    # pnl / actual_risk
     exit_type:     str      # "BE_STOP", "FULL_STOP", "TP_HIT"
     mfe_available: bool     # False for T01-T03 (no MFE data)
+    total_fee_usd: float = 0.0   # actual round-trip fee(s) for this position (USD)
     # Derived at construction
     be_exit_r:     float = field(init=False)  # R value at BE-stop exit level
+    fee_r:         float = field(init=False)  # total_fee_usd / actual_risk
 
     def __post_init__(self) -> None:
         self.be_exit_r = _BE_OFFSET_PTS / self.stop_dist if self.stop_dist > 0 else 0.0
+        self.fee_r = self.total_fee_usd / self.actual_risk if self.actual_risk > 0 else 0.0
 
 
 @dataclass
@@ -336,6 +339,7 @@ def _build_single(pos_num: int, records: list[dict], out: list[PositionRecord]) 
         corrected_r=round(corrected_r, 3),
         exit_type=exit_t,
         mfe_available=mfe_available,
+        total_fee_usd=round(_leg_fee(r), 4),
     ))
 
 
@@ -387,6 +391,7 @@ def _build_group(
         corrected_r=round(corrected_r, 3),
         exit_type="TP_HIT",
         mfe_available=True,
+        total_fee_usd=round(sum(_leg_fee(rec) for rec in records), 4),
     ))
 
 
