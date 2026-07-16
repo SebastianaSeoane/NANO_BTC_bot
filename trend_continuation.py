@@ -123,9 +123,9 @@ class TrendContinuationStrategy(BaseStrategy):
             direction=direction,
             confidence=confidence,
             stop_distance=f.atr_14 * TREND_REGIME.stop_mult,
-            tp1_atr_mult=0.75,  # exit sim Exp B, re-validated 2026-07-16 with fee-awareness
-                                # and corrected position grouping (N=35): still +1.046R vs
-                                # baseline, unchanged by fees (same fee_r applies to both
+            tp1_atr_mult=0.75,  # was 1.5 (last committed value) — exit sim Exp B, re-validated
+                                # 2026-07-16 with fee-awareness and corrected position grouping (N=35):
+                                # still +1.046R vs baseline, unchanged by fees (same fee_r applies to both
                                 # baseline and experiment). See exit_sim/exit_simulator.py
                                 # print_fee_comparison().
             tp2_atr_mult=3.0,

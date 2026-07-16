@@ -251,9 +251,13 @@ def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
     are counted? It does, because the SAME fee_r is subtracted from both the
     baseline and the experiment for each position — fees don't depend on
     which R-level an exit clips at, only on contracts and roughly similar
-    price levels, so the relative comparison is fee-invariant. This is a
-    verified property of THIS dataset, not a mathematical guarantee for all
-    possible datasets — re-run this check if the fixture is ever re-frozen.
+    price levels, so the relative comparison is fee-invariant. Note:
+    subtracting the SAME per-position fee_r from both baseline_r and
+    simulated_r makes the delta fee-invariant by simple algebra
+    (a - c) - (b - c) == a - b for any c — this holds for ANY dataset, not
+    just this one. What IS dataset-specific is whether the underlying
+    +1.046R improvement itself is real/robust (see the "THIN" verdict in
+    print_fee_comparison) — that part legitimately depends on this sample.
     """
     positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
     baseline_r = simulate_baseline(positions)

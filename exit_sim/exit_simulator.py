@@ -8,7 +8,8 @@ This is a read-only research module. No production code is modified.
 
 DATA SOURCE
 -----------
-Primary: logs/trades.jsonl (20 trade records → 17 positions)
+Primary: logs/trades.jsonl (45 trade records → 35 positions, as of the frozen
+  test fixture tests/fixtures/trades_snapshot_45.jsonl, 2026-07-16)
 Future:  logs/research_ledger.jsonl (once populated)
 
 RECONSTRUCTION METHODOLOGY
