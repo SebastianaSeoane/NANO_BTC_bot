@@ -27,6 +27,7 @@ class Config:
     MAX_QUEUE_SECS: float
     URGENCY_CROSS_THRESHOLD: float
     MAX_SLIPPAGE_PCT: float
+    RISK_PCT: float
     DAILY_DRAWDOWN_LIMIT: float
     MARGIN_USAGE_LIMIT: float
     MAX_CONSECUTIVE_LOSSES: int
@@ -34,6 +35,8 @@ class Config:
     LATENCY_HALT_MS: float
     LOG_DIR: str
     LOG_RETAIN_DAYS: int
+    DASHBOARD_HOST: str
+    DASHBOARD_PORT: int
 
 
 def load_config() -> Config:
@@ -54,11 +57,16 @@ def load_config() -> Config:
         MAX_QUEUE_SECS=float(os.environ.get("MAX_QUEUE_SECS", "30")),
         URGENCY_CROSS_THRESHOLD=float(os.environ.get("URGENCY_CROSS_THRESHOLD", "1.8")),
         MAX_SLIPPAGE_PCT=float(os.environ.get("MAX_SLIPPAGE_PCT", "0.001")),
-        DAILY_DRAWDOWN_LIMIT=float(os.environ.get("DAILY_DRAWDOWN_LIMIT", "0.02")),
+        RISK_PCT=float(os.environ.get("RISK_PCT", "0.005")),
+        DAILY_DRAWDOWN_LIMIT=float(os.environ.get("DAILY_DRAWDOWN_LIMIT", "0.01")),
         MARGIN_USAGE_LIMIT=float(os.environ.get("MARGIN_USAGE_LIMIT", "0.90")),
         MAX_CONSECUTIVE_LOSSES=int(os.environ.get("MAX_CONSECUTIVE_LOSSES", "3")),
         HEARTBEAT_TIMEOUT_S=float(os.environ.get("HEARTBEAT_TIMEOUT_S", "15")),
         LATENCY_HALT_MS=float(os.environ.get("LATENCY_HALT_MS", "2000")),
         LOG_DIR=os.environ.get("LOG_DIR", "logs"),
         LOG_RETAIN_DAYS=int(os.environ.get("LOG_RETAIN_DAYS", "30")),
+        # "127.0.0.1" = loopback only (safe default — the dashboard has an
+        # unauthenticated close-position endpoint). Set "" to bind all interfaces.
+        DASHBOARD_HOST=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
+        DASHBOARD_PORT=int(os.environ.get("DASHBOARD_PORT", "8080")),
     )

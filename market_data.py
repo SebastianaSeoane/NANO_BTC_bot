@@ -56,6 +56,7 @@ class MarketDataEngine:
                 ts=int(datetime.fromisoformat(
                     t["time"].replace("Z", "+00:00")).timestamp() * 1000),
             ))
+            self.snapshot.trades_total += 1
 
     def _apply_ticker(self, ticker: dict) -> None:
         snap = self.snapshot
@@ -160,6 +161,10 @@ class MarketDataEngine:
         self.snapshot.equity = self._get_equity()
         _now = time.monotonic()
         self.snapshot.received_at = _now
+        # timestamp was never assigned anywhere else, so it stayed 0.0 for the
+        # life of the process — this flows into FeatureSnapshot.timestamp and
+        # Signal.timestamp (used by ExecutionAnalytics as signal_ts).
+        self.snapshot.timestamp = time.time()
         self.snapshot.is_stale = False
         self._last_update_ts = _now
         return True

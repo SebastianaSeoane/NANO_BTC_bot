@@ -188,3 +188,41 @@ async def test_get_historical_candles_returns_empty_on_error():
     with patch.object(gw, "_get", new=AsyncMock(side_effect=Exception("network error"))):
         result = await gw.get_historical_candles("BIT-31JUL26-CDE")
     assert result == []
+
+
+# ── force_reconnect (regression: in-place resubscribe caused a resync storm) ──
+
+@pytest.mark.asyncio
+async def test_force_reconnect_closes_existing_websocket():
+    import asyncio
+    from gateway import CoinbaseGateway
+    from unittest.mock import AsyncMock
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    ws = MagicMock()
+    ws.close = AsyncMock()
+    gw._ws = ws
+    await gw.force_reconnect()
+    ws.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_force_reconnect_is_noop_without_a_connection():
+    """Must not raise when called before any connection was ever established."""
+    import asyncio
+    from gateway import CoinbaseGateway
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    gw._ws = None
+    await gw.force_reconnect()   # must not raise
+
+
+@pytest.mark.asyncio
+async def test_force_reconnect_swallows_close_errors():
+    """A close() that raises (already-closed socket, etc.) must not propagate."""
+    import asyncio
+    from gateway import CoinbaseGateway
+    from unittest.mock import AsyncMock
+    gw = CoinbaseGateway(_make_config(), asyncio.Queue())
+    ws = MagicMock()
+    ws.close = AsyncMock(side_effect=RuntimeError("already closed"))
+    gw._ws = ws
+    await gw.force_reconnect()   # must not raise

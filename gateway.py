@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -74,14 +75,31 @@ class CoinbaseGateway:
             for ch in channels:
                 await self._ws.send(json.dumps(self._build_subscribe_msg(ch)))
 
+    async def force_reconnect(self) -> None:
+        """Tear down the current connection so run()'s reconnect loop rebuilds it.
+
+        Sending a fresh "subscribe" for a channel we're ALREADY subscribed to on a
+        live connection does not reliably resync it: the original stream keeps
+        delivering updates while a second one starts, and their sequence numbers
+        never reconcile — this caused a non-stop resubscribe storm in production
+        (every mismatch triggered another resubscribe, which caused another
+        mismatch). A full reconnect is the only mechanism that guarantees exactly
+        one clean subscription per channel.
+        """
+        if self._ws is not None:
+            with contextlib.suppress(Exception):
+                await self._ws.close()
+
     async def _get(self, path: str) -> dict:
         uri = f"GET api.coinbase.com/api/v3/brokerage{path.split('?')[0]}"
+        t0 = time.monotonic()
         async with httpx.AsyncClient() as client:
             resp = await client.get(
                 f"{REST_URL}{path}",
                 headers={"Authorization": f"Bearer {self._build_jwt(uri=uri)}"},
                 timeout=10.0,
             )
+            self.last_roundtrip_ms = (time.monotonic() - t0) * 1000
             resp.raise_for_status()
             return resp.json()
 

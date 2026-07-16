@@ -91,3 +91,12 @@ def test_top_n_asks():
     book.apply(_snap_msg([(50000.0, 1.0)], asks))
     assert len(book.top_n_asks(5)) == 5
     assert book.top_n_asks(5)[0][0] == 50010.0
+
+
+# NOTE: a needs_resync flag + forced-reconnect-on-gap mechanism was added and then
+# reverted here. sequence_num appears to be a single counter shared across the
+# WHOLE connection (all subscribed channels), not scoped to level2 alone — the
+# flag fired constantly on normal multi-channel traffic and forced a reconnect
+# roughly every 10s in production with no real desync present. See git history /
+# memory for the incident. Do not re-add without first validating whether
+# sequence_num is per-channel or connection-global against real API behavior.

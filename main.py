@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
@@ -8,6 +9,7 @@ import sys
 import time
 
 from config import load_config
+from models import TradeStats
 from contract_health import ContractHealthMonitor
 from contract_manager import ContractManager
 from dashboard import DashboardServer
@@ -26,6 +28,8 @@ from execution_analytics import ExecutionAnalytics
 from market_status import MarketStatusMonitor
 from metrics import MetricsLogger
 from structured_logger import StructuredLogger
+from research_ledger import ResearchLedger
+from daily_snapshot import DailySnapshot
 from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
 from compression_breakout import CompressionBreakoutStrategy
@@ -34,7 +38,8 @@ from strategy_router import StrategyRouter
 from risk import RiskManager
 from shadow_trader import ShadowTrader
 from signal_engine import SignalEngine
-from trade_manager import TradeManager
+from trade_manager import TradeManager, RUNNER
+from manual_controller import ManualController
 from checkpoint import CheckpointManager
 from startup_manager import StartupManager, StartupResult
 
@@ -43,6 +48,81 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+class TrailHealthMonitor:
+    """Tracks whether the trail task is alive by recording its last successful tick."""
+
+    STALE_SECS: float = 5.0
+
+    def __init__(self) -> None:
+        self._last_ts: float = 0.0
+
+    def record_tick(self) -> None:
+        self._last_ts = time.monotonic()
+
+    def is_stale(self) -> bool:
+        return self._last_ts > 0.0 and (time.monotonic() - self._last_ts) > self.STALE_SECS
+
+    def seconds_since_update(self) -> float:
+        return 0.0 if self._last_ts == 0.0 else time.monotonic() - self._last_ts
+
+
+_FSM_LABELS = {0: "ENTERED", 1: "TP1_HIT", 2: "TRAILING", 3: "TP2_RESTING", 4: "RUNNER"}
+
+
+def _is_full_stop(trade) -> bool:
+    """True only for a full initial-stop exit (the -1R case that warrants a cooldown).
+
+    fsm_exit_state == ENTERED (0) alone is NOT sufficient: TP1 partial closes and
+    time exits are also recorded with fsm_exit_state=ENTERED. Require the exit_reason
+    to be the initial stop AND a negative PnL (a breakeven stop also exits in ENTERED
+    state with exit_reason='Stop' but at ~0R — the market did not fully invalidate).
+    """
+    return (
+        getattr(trade, "fsm_exit_state", -1) == 0
+        and getattr(trade, "exit_reason", "") == "Stop"
+        and getattr(trade, "pnl", 0.0) < 0.0
+    )
+
+
+def _build_position_data(pos: "Position", mark: float, instrument: object) -> dict:
+    """Build the dashboard position dict, FSM-state-aware.
+
+    In RUNNER state TP1 and TP2 are already filled — showing their original entry-time
+    prices would be misleading, so they are replaced with the string 'FILLED'.
+    trail_distance is the primary operational metric in RUNNER: it shows how far price
+    can fall (long) or rise (short) before the trailing stop is triggered.
+    """
+    mult           = 1 if pos.direction == "long" else -1
+    upnl           = (mark - pos.entry_price) * pos.contracts * instrument.contract_size * mult
+    trail_distance = mark - pos.stop if pos.direction == "long" else pos.stop - mark
+
+    manual_close = getattr(pos, 'manual_partial_close', False)
+    if pos.fsm_state == RUNNER:
+        tp1_label = "CANCELLED" if manual_close else "FILLED"
+        tp2_label = "CANCELLED" if manual_close else "FILLED"
+    else:
+        tp1_label = round(pos.tp1, 2)
+        tp2_label = round(pos.tp2, 2)
+
+    return {
+        "direction":      pos.direction,
+        "contracts":      pos.contracts,
+        "entry":          round(pos.entry_price, 2),
+        "mark":           round(mark, 2),
+        "upnl":           round(upnl, 4),
+        "stop":           round(pos.stop, 2),
+        "tp1":            tp1_label,
+        "tp2":            tp2_label,
+        "trail_distance": round(trail_distance, 2),
+        "fsm":            _FSM_LABELS.get(pos.fsm_state, str(pos.fsm_state)),
+        "runner":         pos.runner_contracts,
+        "be_active":      pos.breakeven_activated,
+        "momentum_score": round(pos.momentum_score_at_entry, 1),
+        "realized_pnl":   round(pos.cumulative_realized_pnl, 4),
+    }
+
 
 CHANNELS = [
     "heartbeats",
@@ -54,6 +134,7 @@ CHANNELS = [
 ]
 
 STRATEGY_VERSION = "1.0"
+_GATEWAY_CONNECT_TIMEOUT_S = 30.0
 
 
 def _config_hash(config) -> str:
@@ -82,7 +163,7 @@ async def main() -> None:
     diagnostics = DiagnosticsCollector(config.LOG_DIR)
     instrument = BIT_INSTRUMENT
     shadow_trader = ShadowTrader(diagnostics, instrument)
-    dashboard = DashboardServer(port=8080)
+    dashboard = DashboardServer(port=config.DASHBOARD_PORT, host=config.DASHBOARD_HOST)
     dashboard.start()
     gateway = CoinbaseGateway(config, metrics_queue)
     market_data = MarketDataEngine()
@@ -107,6 +188,22 @@ async def main() -> None:
     trade_manager.set_performance_tracker(portfolio_monitor)
     execution_engine.set_trade_manager(trade_manager)
 
+    manual_controller = ManualController(
+        trade_manager, execution_engine, metrics_queue,
+        config.LOG_DIR, instrument,
+        portfolio_monitor=portfolio_monitor,
+        performance_tracker=performance_tracker,
+    )
+    # Wire manual controls now that all components exist and the event loop is running.
+    # The dashboard HTTP handler forwards whatever mark_price the client POSTs — ignore
+    # it and use the server's own last-known mark so a manipulated or stale request body
+    # cannot force a close at an arbitrary (attacker- or bug-chosen) fill price.
+    dashboard.set_manual_callbacks(
+        loop=asyncio.get_running_loop(),
+        close50_fn=lambda _client_mark: manual_controller.close_50_pct(market_data.snapshot.mark_price),
+        close100_fn=lambda _client_mark: manual_controller.close_100_pct(market_data.snapshot.mark_price),
+    )
+
     # ── Exit Manager (Upgrades 1-3) ───────────────────────────────────────────
     exit_manager = ExitManager(
         trail_cfg=AdaptiveTrailConfig(
@@ -115,7 +212,7 @@ async def main() -> None:
         ),
         be_cfg=BreakevenConfig(
             enabled=True,
-            trigger_r=0.5,
+            trigger_r=0.30,   # lowered from 0.5 — catches MFE 0.30-0.50R reversal to full stop
             tick_size=instrument.tick_size,       # BIT: $5.00 (was $0.50 for PERP)
             fee_pct=instrument.fee_taker_pct,     # 0.02%
         ),
@@ -125,10 +222,28 @@ async def main() -> None:
     )
     trade_manager.set_exit_manager(exit_manager)
     trade_manager.set_structured_logger(structured_log)
+    trade_manager.set_research_ledger(ResearchLedger(os.path.join(config.LOG_DIR, "research_ledger.jsonl")))
+    daily_snap = DailySnapshot(os.path.join(config.LOG_DIR, "daily_snapshots.jsonl"))
+    # Trades are recorded to the daily snapshot as they close via portfolio_monitor
+    # (NOT replayed from performance_tracker history at shutdown — that history
+    # includes every trade ever loaded from trades.jsonl, not just today's).
+    portfolio_monitor.set_daily_snapshot(daily_snap)
+    # Persist balance after every close (not only clean shutdown) so a crash
+    # loses at most the currently-open position's unrealized P&L.
+    portfolio_monitor.set_balance_persister(_save_balance)
 
     # ── Startup: fetch contract specs ─────────────────────────────────────────
     gw_task = asyncio.create_task(gateway.run())
+    _connect_deadline = time.monotonic() + _GATEWAY_CONNECT_TIMEOUT_S
     while not gateway.connected:
+        if time.monotonic() > _connect_deadline:
+            gw_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await gw_task
+            raise RuntimeError(
+                f"Gateway did not connect within {_GATEWAY_CONNECT_TIMEOUT_S:.0f}s — "
+                "check CDP_KEY_NAME/CDP_PRIVATE_KEY and network connectivity"
+            )
         await asyncio.sleep(0.1)
 
     # ── Startup: validate instrument ─────────────────────────────────────────
@@ -182,17 +297,22 @@ async def main() -> None:
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
     _last_features: list[object] = [None]   # latest FeatureSnapshot for adaptive trail
+    _trail_health  = TrailHealthMonitor()
 
     # ── Core pipeline closures (defined before warmup for task creation) ──────
 
     async def demux_task() -> None:
         while True:
             msg = await gateway.raw_queue.get()
-            channel = msg.get("channel", "")
-            await market_queue.put(msg)
-            if channel == "market_trades":
-                await trades_fill_queue.put(msg)
-            gateway.raw_queue.task_done()
+            try:
+                channel = msg.get("channel", "")
+                await market_queue.put(msg)
+                if channel == "market_trades":
+                    await trades_fill_queue.put(msg)
+            except Exception:
+                logger.critical("[DEMUX-TASK] exception — continuing", exc_info=True)
+            finally:
+                gateway.raw_queue.task_done()
 
     async def market_data_task() -> None:
         await market_data.run(market_queue, feature_queue, gateway)
@@ -200,18 +320,26 @@ async def main() -> None:
     async def feature_task() -> None:
         while True:
             snapshot = await feature_queue.get()
-            features = feature_engine.compute(snapshot)
-            feature_queue.task_done()
-            if features is not None:
-                _last_features[0] = features          # cache for adaptive trail
-                await research_queue.put(features)
+            try:
+                features = feature_engine.compute(snapshot)
+                if features is not None:
+                    _last_features[0] = features          # cache for adaptive trail
+                    await research_queue.put(features)
+            except Exception:
+                logger.critical("[FEATURE-TASK] exception — continuing", exc_info=True)
+            finally:
+                feature_queue.task_done()
 
     async def router_task() -> None:
         while True:
             features = await research_queue.get()
-            router_result = strategy_router.evaluate_all(features)
-            research_queue.task_done()
-            await signal_queue.put(router_result)
+            try:
+                router_result = strategy_router.evaluate_all(features)
+                await signal_queue.put(router_result)
+            except Exception:
+                logger.critical("[ROUTER-TASK] exception — continuing", exc_info=True)
+            finally:
+                research_queue.task_done()
 
     _last_closed_count = 0
 
@@ -220,74 +348,123 @@ async def main() -> None:
         while True:
             result = await signal_queue.get()
             signal_queue.task_done()
+            try:
+                # Detect trade close → reset pending flag; start post-stop cooldown on full stops
+                closed_count = len(portfolio_monitor.closed_trades)
+                if closed_count > _last_closed_count:
+                    signal_engine.record_trade()
+                    latest = portfolio_monitor.closed_trades[-1]
+                    if _is_full_stop(latest):
+                        signal_engine.record_stop_loss()
+                    _last_closed_count = closed_count
 
-            # Detect trade close → reset signal_engine cooldown
-            closed_count = len(portfolio_monitor.closed_trades)
-            if closed_count > _last_closed_count:
-                signal_engine.record_trade()
-                _last_closed_count = closed_count
+                if portfolio_monitor.halt:
+                    continue
 
-            sig = signal_engine.evaluate(
-                result,
-                open_position=trade_manager.open_position,
-                snapshot=market_data.snapshot,
-                diag_queue=diag_queue,
-            )
-            if sig is not None:
-                if contract_manager.is_near_expiry or not market_status_monitor.trading_available:
-                    reason = "near_expiry" if contract_manager.is_near_expiry else "market_halted"
-                    logger.info("Signal blocked: %s (%s)", contract_manager.active_symbol, reason)
-                    await metrics_queue.put({"event": f"signal_blocked_{reason}", "ts": time.time()})
-                    structured_log.log(
-                        "signal_blocked",
-                        contract=contract_manager.active_symbol,
-                        reason="near_expiry" if contract_manager.is_near_expiry else "market_halted",
-                        days_to_expiry=contract_manager.days_to_expiry,
-                    )
-                else:
-                    sized = risk_manager.size(
-                        sig,
-                        mark_price=market_data.snapshot.mark_price,
-                        margin_available=portfolio_monitor.equity,
-                        supervisor=portfolio_monitor,
-                    )
-                    if sized is not None:
-                        signal_engine.mark_accepted()   # block duplicates until exec confirms
-                        await sized_queue.put(sized)
-                        structured_log.log_signal_generated(
+                sig = signal_engine.evaluate(
+                    result,
+                    open_position=trade_manager.open_position,
+                    snapshot=market_data.snapshot,
+                    diag_queue=diag_queue,
+                )
+                if sig is not None:
+                    if contract_manager.is_near_expiry or not market_status_monitor.trading_available:
+                        reason = "near_expiry" if contract_manager.is_near_expiry else "market_halted"
+                        logger.info("Signal blocked: %s (%s)", contract_manager.active_symbol, reason)
+                        await metrics_queue.put({"event": f"signal_blocked_{reason}", "ts": time.time()})
+                        structured_log.log(
+                            "signal_blocked",
                             contract=contract_manager.active_symbol,
-                            direction=sig.direction,
-                            score=sig.score,
-                            regime=sig.regime.label,
-                            equity=portfolio_monitor.equity,
-                            contracts=sized.contracts,
-                            entry_price=sized.entry_price,
+                            reason="near_expiry" if contract_manager.is_near_expiry else "market_halted",
+                            days_to_expiry=contract_manager.days_to_expiry,
                         )
-                        # Shadow trade runs in parallel without placing real orders
-                        try:
-                            shadow_queue.put_nowait(sized)
-                        except asyncio.QueueFull:
-                            pass
-                        await metrics_queue.put({
-                            "event": "signal_generated", "ts": time.time(),
-                            "direction": sig.direction, "score": sig.score,
-                            "regime": sig.regime.label,
-                            "contracts": sized.contracts,
-                        })
                     else:
-                        await metrics_queue.put({"event": "signal_rejected_by_risk", "ts": time.time()})
-            else:
-                await metrics_queue.put({"event": "signal_rejected", "ts": time.time()})
+                        daily_snap.record_signal_generated(
+                            score=sig.score,
+                            ofi=sig.features.weighted_ofi,
+                            bandwidth_pct=sig.features.bandwidth_percentile,
+                        )
+                        sized = risk_manager.size(
+                            sig,
+                            mark_price=market_data.snapshot.mark_price,
+                            margin_available=portfolio_monitor.equity,
+                            supervisor=portfolio_monitor,
+                        )
+                        if sized is not None:
+                            signal_engine.mark_accepted()   # block duplicates until exec confirms
+                            daily_snap.record_signal_taken()
+                            await sized_queue.put(sized)
+                            structured_log.log_signal_generated(
+                                contract=contract_manager.active_symbol,
+                                direction=sig.direction,
+                                score=sig.score,
+                                regime=sig.regime.label,
+                                equity=portfolio_monitor.equity,
+                                contracts=sized.contracts,
+                                entry_price=sized.entry_price,
+                            )
+                            # Shadow trade runs in parallel without placing real orders
+                            try:
+                                shadow_queue.put_nowait(sized)
+                            except asyncio.QueueFull:
+                                pass
+                            await metrics_queue.put({
+                                "event": "signal_generated", "ts": time.time(),
+                                "direction": sig.direction, "score": sig.score,
+                                "regime": sig.regime.label,
+                                "contracts": sized.contracts,
+                            })
+                        else:
+                            await metrics_queue.put({"event": "signal_rejected_by_risk", "ts": time.time()})
+                else:
+                    await metrics_queue.put({"event": "signal_rejected", "ts": time.time()})
+            except Exception:
+                logger.critical("[SIGNAL-TASK] exception — continuing", exc_info=True)
 
     async def exec_task() -> None:
         await execution_engine.run(sized_queue, trades_fill_queue)
 
     async def trail_task() -> None:
+        _iter = 0
         while True:
-            await asyncio.sleep(10.0)
-            snap = market_data.snapshot
-            if snap.mark_price > 0.0:
-                await trade_manager.update_trail(snap.mark_price, _last_features[0])
+            await asyncio.sleep(1.0)
+            _iter += 1
+            snap     = market_data.snapshot
+            pos_snap = trade_manager.open_position
+            logger.info(
+                "[TRAIL-TASK] tick=%d mark=%.0f pos=%s",
+                _iter,
+                snap.mark_price,
+                f"fsm={pos_snap.fsm_state} stop={pos_snap.stop:.0f}" if pos_snap else "none",
+            )
+            try:
+                if snap.mark_price > 0.0:
+                    # _last_features is [None] at init; None features uses ATR fallback
+                    feats = _last_features[0]
+                    await trade_manager.update_trail(snap.mark_price, feats)
+                    _trail_health.record_tick()
+                    if feats is not None:
+                        daily_snap.record_market(feats)
+            except Exception:
+                logger.critical("[TRAIL-TASK] UNHANDLED EXCEPTION — tick=%d continuing", _iter, exc_info=True)
+
+    async def trail_health_task() -> None:
+        while True:
+            try:
+                await asyncio.sleep(15.0)
+                if not _trail_health.is_stale():
+                    continue
+                pos  = trade_manager.open_position
+                mark = market_data.snapshot.mark_price
+                logger.critical(
+                    "TRAIL TASK STALLED — no update for %.0fs | fsm=%s stop=%s mark=%.0f",
+                    _trail_health.seconds_since_update(),
+                    pos.fsm_state if pos else "no_pos",
+                    f"{pos.stop:.0f}" if pos else "n/a",
+                    mark,
+                )
+            except Exception:
+                logger.critical("[TRAIL-HEALTH] exception — continuing", exc_info=True)
 
     # ── Start core pipeline tasks so warmup candles are processed ─────────────
     core_tasks = [
@@ -327,32 +504,36 @@ async def main() -> None:
         """Check hourly whether the active contract needs rolling."""
         while True:
             await asyncio.sleep(3600.0)  # check every hour
-            if contract_manager.is_near_expiry:
-                logger.warning(
-                    "CONTRACT NEAR EXPIRY: %s  days_to_expiry=%d  new entries blocked",
-                    contract_manager.active_symbol,
-                    contract_manager.days_to_expiry,
-                )
-            if contract_manager.needs_rollover:
-                logger.warning(
-                    "CONTRACT ROLLOVER: %s has expired — rolling to next contract",
-                    contract_manager.active_symbol,
-                )
-                old_contract_symbol = contract_manager.active_symbol
-                await contract_manager.handle_rollover(
-                    gateway, execution_engine, market_data.snapshot,
-                )
-                # Sync trade_manager after forced close (handle_rollover clears
-                # execution_engine.open_position; trade_manager must match or
-                # signal_task will see a ghost open position indefinitely).
-                if execution_engine.open_position is None:
-                    trade_manager.open_position = None
-                structured_log.log_rollover(
-                    old_contract=old_contract_symbol,
-                    new_contract=gateway.active_product_id,
-                )
-                trade_manager._active_contract = gateway.active_product_id
-                # handle_rollover already re-subscribed; no second subscribe needed
+            try:
+                if contract_manager.is_near_expiry:
+                    logger.warning(
+                        "CONTRACT NEAR EXPIRY: %s  days_to_expiry=%d  new entries blocked",
+                        contract_manager.active_symbol,
+                        contract_manager.days_to_expiry,
+                    )
+                if contract_manager.needs_rollover:
+                    logger.warning(
+                        "CONTRACT ROLLOVER: %s has expired — rolling to next contract",
+                        contract_manager.active_symbol,
+                    )
+                    old_contract_symbol = contract_manager.active_symbol
+                    await contract_manager.handle_rollover(
+                        gateway, execution_engine, market_data.snapshot,
+                        trade_manager=trade_manager,
+                    )
+                    # Sync trade_manager after forced close (handle_rollover clears
+                    # execution_engine.open_position; trade_manager must match or
+                    # signal_task will see a ghost open position indefinitely).
+                    if execution_engine.open_position is None:
+                        trade_manager.open_position = None
+                    structured_log.log_rollover(
+                        old_contract=old_contract_symbol,
+                        new_contract=gateway.active_product_id,
+                    )
+                    trade_manager._active_contract = gateway.active_product_id
+                    # handle_rollover already re-subscribed; no second subscribe needed
+            except Exception:
+                logger.critical("[ROLLOVER-TASK] exception — continuing", exc_info=True)
 
     async def health_task() -> None:
         await health_monitor.run()
@@ -366,18 +547,21 @@ async def main() -> None:
     async def perf_task() -> None:
         while True:
             await asyncio.sleep(300.0)
-            await metrics_queue.put({
-                "event": "performance_snapshot",
-                "ts": time.time(),
-                **performance_tracker.summary(),
-            })
-            structured_log.log_heartbeat(
-                contract=contract_manager.active_symbol,
-                equity=portfolio_monitor.equity,
-                mark_price=market_data.snapshot.mark_price,
-                days_to_expiry=contract_manager.days_to_expiry,
-                is_near_expiry=contract_manager.is_near_expiry,
-            )
+            try:
+                await metrics_queue.put({
+                    "event": "performance_snapshot",
+                    "ts": time.time(),
+                    **performance_tracker.summary(),
+                })
+                structured_log.log_heartbeat(
+                    contract=contract_manager.active_symbol,
+                    equity=portfolio_monitor.equity,
+                    mark_price=market_data.snapshot.mark_price,
+                    days_to_expiry=contract_manager.days_to_expiry,
+                    is_near_expiry=contract_manager.is_near_expiry,
+                )
+            except Exception:
+                logger.critical("[PERF-TASK] exception — continuing", exc_info=True)
 
     async def metrics_task() -> None:
         await metrics_logger.run(metrics_queue)
@@ -385,8 +569,12 @@ async def main() -> None:
     async def diag_drain_task() -> None:
         while True:
             record = await diag_queue.get()
-            diagnostics.record_eval(record)
-            diag_queue.task_done()
+            try:
+                diagnostics.record_eval(record)
+            except Exception:
+                logger.critical("[DIAG-TASK] exception — continuing", exc_info=True)
+            finally:
+                diag_queue.task_done()
 
     async def shadow_task() -> None:
         await shadow_trader.run(shadow_queue, lambda: market_data.snapshot.mark_price)
@@ -394,100 +582,86 @@ async def main() -> None:
     async def dashboard_task() -> None:
         while True:
             await asyncio.sleep(5.0)
-            stats = diagnostics.get_stats()
+            try:
+                stats = diagnostics.get_stats()
 
-            # Live paper trading state
-            pos = execution_engine.open_position
-            mark = market_data.snapshot.mark_price
-            paper: dict = {
-                "balance":            round(portfolio_monitor.equity, 2),
-                "daily_pnl":          round(portfolio_monitor._daily_pnl, 2),
-                "daily_drawdown_pct": round(portfolio_monitor.daily_drawdown * 100, 2),
-                "consecutive_losses": portfolio_monitor._consecutive_losses,
-                "halt":               portfolio_monitor.halt,
-                "mark_price":         round(mark, 2),
-                "position":           None,
-            }
-            if pos is not None and mark > 0:
-                mult  = 1 if pos.direction == "long" else -1
-                upnl  = (mark - pos.entry_price) * pos.contracts * instrument.contract_size * mult
-                # BIT is a regulated futures contract — no perpetual-specific
-                # liquidation price API. Unrealized PnL is computed locally.
-                liq_price: float | None = None
-
-                fsm_labels = {0: "ENTERED", 1: "TP1_HIT", 2: "TRAILING", 3: "TP2_RESTING", 4: "RUNNER"}
-                pos_data: dict = {
-                    "direction":      pos.direction,
-                    "contracts":      pos.contracts,
-                    "entry":          round(pos.entry_price, 2),
-                    "mark":           round(mark, 2),
-                    "upnl":           round(upnl, 4),
-                    "stop":           round(pos.stop, 2),
-                    "tp1":            round(pos.tp1, 2),
-                    "tp2":            round(pos.tp2, 2),
-                    "fsm":            fsm_labels.get(pos.fsm_state, str(pos.fsm_state)),
-                    "runner":         pos.runner_contracts,
-                    "be_active":      pos.breakeven_activated,
-                    "momentum_score": round(pos.momentum_score_at_entry, 1),
+                # Live paper trading state
+                pos  = execution_engine.open_position
+                mark = market_data.snapshot.mark_price
+                paper: dict = {
+                    "balance":            round(portfolio_monitor.equity, 2),
+                    "daily_pnl":          round(portfolio_monitor._daily_pnl, 2),
+                    "daily_drawdown_pct": round(portfolio_monitor.daily_drawdown * 100, 2),
+                    "consecutive_losses": portfolio_monitor._consecutive_losses,
+                    "halt":               portfolio_monitor.halt,
+                    "mark_price":         round(mark, 2),
+                    "position":           None,
                 }
-                if liq_price is not None:
-                    pos_data["liq_price"] = round(liq_price, 2)
-                paper["position"] = pos_data
-            stats["paper"]               = paper
-            stats["perf"]                = performance_tracker.summary()
-            stats["per_strategy"]        = performance_tracker.per_strategy_summaries()
-            stats["exit_metrics"]        = exit_manager.metrics.summary()
-            stats["execution_analytics"] = execution_analytics.summary()
-            stats["instrument"] = {
-                "symbol":           contract_manager.active_symbol,
-                "exchange":         instrument.exchange,
-                "contract_size":    instrument.contract_size,
-                "tick_size":        instrument.tick_size,
-                "tick_value":       instrument.tick_value,
-                "settlement":       instrument.settlement,
-                "has_funding":      instrument.has_funding,
-                "expiry":           contract_manager.expiry_date.strftime("%Y-%m-%d") if contract_manager.expiry_date else None,
-                "days_to_expiry":   contract_manager.days_to_expiry,
-                "is_near_expiry":   contract_manager.is_near_expiry,
-                "needs_rollover":   contract_manager.needs_rollover,
-            }
-            stats["basis"] = {
-                "basis":     round(basis_monitor.last_basis, 2) if basis_monitor.last_basis is not None else None,
-                "basis_pct": round(basis_monitor.last_basis_pct, 4) if basis_monitor.last_basis_pct is not None else None,
-            }
-            stats["trades"] = [
-                {
-                    "ts":            t.ts,
-                    "direction":     t.direction,
-                    "entry":         t.entry,
-                    "exit":          t.exit,
-                    "exit_reason":   t.exit_reason,
-                    "pnl":           round(t.pnl, 4),
-                    "r_multiple":    t.r_multiple,
-                    "duration_min":  round(t.duration_s / 60, 1),
-                    "entry_score":   round(t.entry_score, 1),
-                    "regime":        t.regime,
-                    "bandwidth_pct": round(t.bandwidth_pct, 1),
-                    "volume_pct":    round(t.volume_pct, 1),
-                    "ofi":           round(t.ofi, 4),
-                    "contracts":     t.contracts,
-                    "strategy_id":   t.strategy_id,
+                if pos is not None and mark > 0:
+                    # BIT is a regulated futures contract — no perpetual-specific
+                    # liquidation price API. Unrealized PnL is computed locally.
+                    paper["position"] = _build_position_data(pos, mark, instrument)
+                stats["paper"]               = paper
+                stats["perf"]                = performance_tracker.summary()
+                stats["per_strategy"]        = performance_tracker.per_strategy_summaries()
+                stats["exit_metrics"]        = exit_manager.metrics.summary()
+                stats["execution_analytics"] = execution_analytics.summary()
+                stats["instrument"] = {
+                    "symbol":           contract_manager.active_symbol,
+                    "exchange":         instrument.exchange,
+                    "contract_size":    instrument.contract_size,
+                    "tick_size":        instrument.tick_size,
+                    "tick_value":       instrument.tick_value,
+                    "settlement":       instrument.settlement,
+                    "has_funding":      instrument.has_funding,
+                    "expiry":           contract_manager.expiry_date.strftime("%Y-%m-%d") if contract_manager.expiry_date else None,
+                    "days_to_expiry":   contract_manager.days_to_expiry,
+                    "is_near_expiry":   contract_manager.is_near_expiry,
+                    "needs_rollover":   contract_manager.needs_rollover,
                 }
-                for t in performance_tracker.trades[-50:]
-            ][::-1]   # newest first
-            stats["startup"] = {
-                "source":             _startup_result.source,
-                "bars_loaded":        _startup_result.bars_loaded,
-                "init_time_s":        round(_startup_result.init_time_s, 2),
-                "checkpoint_age_s":   round(_startup_result.checkpoint_age_s, 1)
-                                      if _startup_result.checkpoint_age_s is not None else None,
-                "warmup_bars_now":    len(market_data.snapshot.candles_3m),
-            }
-            dashboard.update_stats(stats)
+                stats["basis"] = {
+                    "basis":     round(basis_monitor.last_basis, 2) if basis_monitor.last_basis is not None else None,
+                    "basis_pct": round(basis_monitor.last_basis_pct, 4) if basis_monitor.last_basis_pct is not None else None,
+                }
+                stats["trades"] = [
+                    {
+                        "ts":                t.ts,
+                        "direction":         t.direction,
+                        "entry":             t.entry,
+                        "exit":              t.exit,
+                        "exit_reason":       t.exit_reason,
+                        "pnl":               round(t.pnl, 4),
+                        "r_multiple":        t.r_multiple,
+                        "duration_min":      round(t.duration_s / 60, 1),
+                        "entry_score":       round(t.entry_score, 1),
+                        "regime":            t.regime,
+                        "bandwidth_pct":     round(t.bandwidth_pct, 1),
+                        "volume_pct":        round(t.volume_pct, 1),
+                        "ofi":               round(t.ofi, 4),
+                        "contracts":         t.contracts,
+                        "strategy_id":       t.strategy_id,
+                        "mfe_r":             t.mfe_r,
+                        "distance_to_tp1":   t.distance_to_tp1,
+                        "be_trigger_ofi":    t.be_trigger_ofi,
+                    }
+                    for t in performance_tracker.trades[-50:]
+                ][::-1]   # newest first
+                stats["startup"] = {
+                    "source":             _startup_result.source,
+                    "bars_loaded":        _startup_result.bars_loaded,
+                    "init_time_s":        round(_startup_result.init_time_s, 2),
+                    "checkpoint_age_s":   round(_startup_result.checkpoint_age_s, 1)
+                                          if _startup_result.checkpoint_age_s is not None else None,
+                    "warmup_bars_now":    len(market_data.snapshot.candles_3m),
+                }
+                dashboard.update_stats(stats)
+            except Exception:
+                logger.critical("[DASHBOARD-TASK] exception — continuing", exc_info=True)
 
     # ── Launch ────────────────────────────────────────────────────────────────
     tasks = core_tasks + [
         asyncio.create_task(rollover_task()),
+        asyncio.create_task(trail_health_task()),
         asyncio.create_task(health_task()),
         asyncio.create_task(market_status_task()),
         asyncio.create_task(basis_task()),
@@ -528,7 +702,10 @@ async def main() -> None:
         mark = market_data.snapshot.mark_price if market_data.snapshot else 0.0
         if pos is not None and mark > 0:
             mult = 1 if pos.direction == "long" else -1
-            pnl = (mark - pos.entry_price) * pos.contracts * instrument.contract_size * mult
+            shutdown_fees = ((pos.entry_price + mark) * pos.contracts
+                             * instrument.contract_size * instrument.fee_taker_pct)
+            pnl = ((mark - pos.entry_price) * pos.contracts * instrument.contract_size * mult
+                   - shutdown_fees)
             new_balance = portfolio_monitor._paper_balance + pnl
             logger.info(
                 "SHUTDOWN CLOSE: %s %d contracts | entry=%.2f exit=%.2f | P&L=%.2f | balance %.2f → %.2f",
@@ -538,25 +715,86 @@ async def main() -> None:
             )
             portfolio_monitor._paper_balance = new_balance
 
+            # Record shutdown close to trades.jsonl so the trade appears in analytics.
+            try:
+                stop_dist = (abs(pos.entry_price - pos.entry_signal.initial_stop)
+                             if pos.entry_signal is not None else 0.0)
+                initial_ct = pos.initial_contracts or pos.contracts
+                actual_risk = stop_dist * initial_ct * instrument.contract_size if stop_dist > 0 else pos.risk_dollars
+                r_multiple = round(pnl / actual_risk, 2) if actual_risk > 0 else 0.0
+                entry_score = regime_label = strategy_id = risk_dollars_val = 0.0
+                regime_str = strategy_str = ""
+                if pos.entry_signal is not None:
+                    sig = pos.entry_signal.signal
+                    entry_score = sig.score
+                    regime_str = sig.regime.label
+                    strategy_str = sig.strategy_id
+                    risk_dollars_val = pos.entry_signal.risk_dollars
+                shutdown_stats = TradeStats(
+                    direction=pos.direction,
+                    entry=pos.entry_price,
+                    exit=mark,
+                    contracts=pos.contracts,
+                    pnl=round(pnl, 4),
+                    slippage_bps=0.0,
+                    duration_s=time.monotonic() - pos.opened_at,
+                    fsm_exit_state=pos.fsm_state,
+                    ts=time.time(),
+                    entry_score=entry_score,
+                    regime=regime_str,
+                    risk_dollars=risk_dollars_val,
+                    r_multiple=r_multiple,
+                    exit_reason="Shutdown",
+                    strategy_id=strategy_str,
+                    fees=round(shutdown_fees, 4),
+                    position_id=getattr(pos, "position_id", 0),
+                )
+                performance_tracker.record_trade(shutdown_stats)
+                daily_snap.record_trade(
+                    strategy_id=shutdown_stats.strategy_id,
+                    direction=shutdown_stats.direction,
+                    pnl=shutdown_stats.pnl,
+                    r_multiple=shutdown_stats.r_multiple,
+                )
+                logger.info("SHUTDOWN CLOSE recorded to trades.jsonl r=%.2f", r_multiple)
+            except Exception as exc:
+                logger.warning("SHUTDOWN CLOSE: failed to record trade stats: %s", exc)
+
+        # ── Flush daily snapshot (session trades were recorded at close time) ─
+        try:
+            daily_snap.flush()
+        except Exception as exc:
+            logger.warning("Daily snapshot flush failed: %s", exc)
+
         # ── Persist final balance to .env ─────────────────────────────────────
         _save_balance(portfolio_monitor._paper_balance)
 
 
 def _save_balance(balance: float) -> None:
-    """Rewrite PAPER_BALANCE in .env so the next run starts from where this one ended."""
+    """Rewrite PAPER_BALANCE in .env so the next run starts from where this one ended.
+
+    Called after every trade close (not only clean shutdown) so a crash loses at
+    most the currently-open position's unrealized P&L, not the whole session.
+    """
     import re
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     try:
         with open(env_path) as fh:
             content = fh.read()
-        content = re.sub(
+        new_content, n_subs = re.subn(
             r"^PAPER_BALANCE=.*$",
             f"PAPER_BALANCE={balance:.2f}",
             content,
             flags=re.MULTILINE,
         )
+        if n_subs == 0:
+            # Line missing entirely — re.sub would silently no-op and the balance
+            # would never persist. Append it instead.
+            if new_content and not new_content.endswith("\n"):
+                new_content += "\n"
+            new_content += f"PAPER_BALANCE={balance:.2f}\n"
         with open(env_path, "w") as fh:
-            fh.write(content)
+            fh.write(new_content)
         logger.info("Saved PAPER_BALANCE=%.2f to .env", balance)
     except Exception as exc:
         logger.warning("Could not save balance to .env: %s", exc)

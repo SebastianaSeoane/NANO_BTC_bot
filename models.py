@@ -1,6 +1,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from collections import deque
+from typing import Any
 
 
 @dataclass
@@ -43,6 +44,9 @@ class MarketSnapshot:
     unrealized_pnl: float
     realized_pnl_today: float
     is_stale: bool
+    # Monotonic count of trades ever appended to last_trades. The deque evicts old
+    # entries once full, so len() saturates at maxlen and cannot detect new trades.
+    trades_total: int = 0
 
 
 @dataclass
@@ -114,6 +118,13 @@ class Signal:
     research: ResearchResult | None   # None for non-compression strategies
     rejection_reason: str | None   # None = valid signal
     strategy_id: str = ""           # set by SignalEngine from RouterResult
+    # TP multipliers — consumed by RiskManager to compute TP1/TP2 prices.
+    # Defaults match the original hardcoded values so no existing tests break.
+    tp1_atr_mult: float = 1.5
+    tp2_atr_mult: float = 3.0
+    # Strategy diagnostic context (score breakdown, filter values, etc.)
+    # Populated from StrategyResult.diagnostic; empty dict when unavailable.
+    diagnostic: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -159,8 +170,10 @@ class Position:
     tp1_order_id: str | None = None
     tp2_order_id: str | None = None
     entry_signal: object | None = None   # SizedSignal — carried for trade analytics
+    ledger_trade_id: int = 0              # research_ledger.py trade_id for linking entry/exit rows
     # Exit management state (populated by TradeManager / ExitManager)
-    risk_dollars: float = 0.0              # total planned risk for R calculation
+    risk_dollars: float = 0.0              # intended risk = equity×0.01 (used for BE trigger)
+    initial_contracts: int = 0             # contracts at entry — pos.contracts shrinks after partial closes
     breakeven_activated: bool = False      # True once stop is at breakeven or better
     peak_total_pnl: float = 0.0           # highest (realised + unrealised) seen
     cumulative_realized_pnl: float = 0.0  # TP1 + TP2 partial close P&L
@@ -178,6 +191,15 @@ class Position:
     be_context: dict = field(default_factory=dict)  # feature snapshot at BE trigger
     # Most-recent feature snapshot from update_trail
     last_features: object = None
+    # Monotonic timestamp when TP2_RESTING was entered; used for timeout guard
+    tp2_resting_since: float = 0.0
+    # True when FSM was forced to RUNNER by a manual partial close (not by natural TP2 fill).
+    # Used by the dashboard to show "CANCELLED" instead of "FILLED" for TP1/TP2.
+    manual_partial_close: bool = False
+    # Stamped once in on_entry(); carried onto every TradeStats row this position
+    # produces (TP1/TP2/close) so PerformanceTracker can group partials back into
+    # one logical trade for win-rate/profit-factor purposes.
+    position_id: int = 0
 
 
 @dataclass
@@ -186,7 +208,7 @@ class TradeStats:
     entry: float
     exit: float
     contracts: int
-    pnl: float
+    pnl: float               # NET of fees (gross = pnl + fees)
     slippage_bps: float
     duration_s: float
     fsm_exit_state: int
@@ -201,6 +223,9 @@ class TradeStats:
     risk_dollars: float = 0.0
     r_multiple: float = 0.0
     exit_reason: str = ""
+    # Round-trip fees for this chunk: (entry + exit) notional × fee rate.
+    # 0.0 on records written before fee modeling was added.
+    fees: float = 0.0
     strategy_id: str = ""           # which strategy generated the entry signal
     # MFE / MAE analytics (all default 0.0 so old log entries load without error)
     mfe_r: float = 0.0             # peak unrealized gain / risk_dollars
@@ -217,6 +242,11 @@ class TradeStats:
     ofi_at_exit: float = 0.0
     aggression_at_exit: float = 0.0
     volume_pct_at_exit: float = 0.0
+    # Groups TP1/TP2/runner-or-stop legs of the SAME position for win-rate/
+    # profit-factor purposes (see PerformanceTracker._group_by_position).
+    # 0 = ungrouped (legacy rows written before this field existed, or a
+    # standalone single-leg close) — each such row counts as its own trade.
+    position_id: int = 0
 
 
 @dataclass

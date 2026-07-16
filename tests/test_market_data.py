@@ -1,3 +1,6 @@
+import asyncio
+import contextlib
+
 from market_data import MarketDataEngine
 
 
@@ -165,3 +168,35 @@ def test_market_data_get_state_min1_buffer_keys_are_strings():
     # Must be JSON-serialisable; dict keys must be strings
     json.dumps(state)
     assert "1720476360" in state["min1_buffer"]
+
+
+# ── snapshot.timestamp (regression: never assigned, always stayed 0.0) ────────
+
+def test_route_sets_snapshot_timestamp():
+    import time
+    from market_data import MarketDataEngine
+    mde = MarketDataEngine()
+    before = time.time()
+    mde._route({
+        "channel": "ticker",
+        "events": [{"tickers": [{"price": "100000.0"}]}],
+    })
+    after = time.time()
+    assert before <= mde.snapshot.timestamp <= after
+
+
+# NOTE: an order-book resync trigger (force_reconnect on sequence gap) was added
+# and then reverted here. sequence_num appears to be a connection-wide counter
+# shared across all subscribed channels, not scoped to level2 alone, so the gap
+# detector false-positived on normal multi-channel traffic and forced a
+# reconnect roughly every 10s in production. See git history / memory for the
+# incident; do not re-add without validating the sequencing semantics first.
+
+
+# NOTE: a contiguity guard (rejecting non-60s-spaced 1m bars before aggregating
+# into a 3m candle) was added and then reverted here. In production, candles
+# from get_historical_candles() during preload arrived 300s apart, not 60s —
+# the assumption that consecutive bars are always exactly 60s apart was wrong,
+# and the guard permanently blocked 3m bar construction on every startup. See
+# git history / memory for the incident; do not re-add a rigid ts-delta check
+# without validating actual candle spacing against the live API first.

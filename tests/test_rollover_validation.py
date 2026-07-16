@@ -7,6 +7,7 @@ trade_manager synced, metrics published.
 """
 from __future__ import annotations
 import asyncio
+import pytest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from instrument import BIT_INSTRUMENT
@@ -167,3 +168,55 @@ def test_trade_manager_sync_pattern():
         trade_manager.open_position = None
 
     assert trade_manager.open_position is None, "trade_manager.open_position not synced after rollover"
+
+
+# ── Rollover PnL booking (regression: PnL was logged but never booked) ────────
+
+def test_rollover_books_pnl_via_trade_manager():
+    """With trade_manager wired, the forced close must go through
+    TradeManager._close_position so balance/analytics record the trade."""
+    import time
+    from models import Position
+    from trade_manager import TradeManager, ENTERED
+
+    cm = _make_expired_cm()
+    gw = _make_gateway()
+
+    exec_eng = MagicMock()
+    exec_eng.cancel = AsyncMock()
+    exec_eng.cancel_all = AsyncMock()
+    exec_eng.prune_closed_orders = MagicMock()
+
+    pos = Position(direction="long", contracts=5, entry_price=62_000.0,
+                   stop=61_500.0, tp1=62_500.0, tp2=63_000.0,
+                   fsm_state=ENTERED, opened_at=time.monotonic())
+    exec_eng.open_position = pos
+
+    recorded = []
+    tracker = MagicMock()
+    tracker.record_trade = MagicMock(side_effect=recorded.append)
+
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue(), BIT_INSTRUMENT)
+    tm.open_position = pos
+    tm.set_performance_tracker(tracker)
+
+    asyncio.run(cm.handle_rollover(gw, exec_eng, _make_snapshot(62_500.0),
+                                   trade_manager=tm))
+
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+    assert len(recorded) == 1
+    stats = recorded[0]
+    assert stats.exit_reason == "Rollover"
+    # gross = (62500 - 62000) × 5 contracts × 0.01 BTC = $25.00
+    # fees  = (62000 + 62500) × 5 × 0.01 × 0.0002 = $1.245
+    assert stats.pnl == pytest.approx(23.755)
+
+
+def test_rollover_without_trade_manager_still_clears_position():
+    """Legacy 3-arg call path must keep working (backward compat)."""
+    cm = _make_expired_cm()
+    gw = _make_gateway()
+    exec_eng = _make_exec_eng()
+    asyncio.run(cm.handle_rollover(gw, exec_eng, _make_snapshot()))
+    assert exec_eng.open_position is None

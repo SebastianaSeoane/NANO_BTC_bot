@@ -25,6 +25,8 @@ class PortfolioMonitor:
         self._last_latency_ms: float = 0.0
         self._execution_engine = None
         self._performance_tracker = None
+        self._daily_snapshot = None
+        self._persist_balance = None
         self.closed_trades: list[TradeStats] = []
 
     # ------------------------------------------------------------------
@@ -51,6 +53,19 @@ class PortfolioMonitor:
     def set_performance_tracker(self, pt: object) -> None:
         """Inject the performance tracker for recording trade stats."""
         self._performance_tracker = pt
+
+    def set_daily_snapshot(self, ds: object) -> None:
+        """Inject the DailySnapshot so trades are recorded to it as they close
+        (not replayed from full history at shutdown)."""
+        self._daily_snapshot = ds
+
+    def set_balance_persister(self, fn: object) -> None:
+        """Inject a callable(balance: float) invoked after every balance change.
+
+        Persisting on every close (not only clean shutdown) bounds the data lost
+        on a crash to the currently-open position's unrealized P&L.
+        """
+        self._persist_balance = fn
 
     # ------------------------------------------------------------------
     # Public update methods
@@ -98,6 +113,33 @@ class PortfolioMonitor:
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(trade_stats)
 
+        if self._daily_snapshot is not None:
+            self._daily_snapshot.record_trade(
+                strategy_id=trade_stats.strategy_id,
+                direction=trade_stats.direction,
+                pnl=trade_stats.pnl,
+                r_multiple=trade_stats.r_multiple,
+            )
+
+        if self._persist_balance is not None:
+            self._persist_balance(self._paper_balance)
+
+    def credit_manual_close(self, pnl: float) -> None:
+        """Update paper balance and daily PnL for a manual (operator) close.
+
+        Manual closes bypass performance_tracker (analytics must remain unbiased),
+        but the balance and drawdown gauges must still reflect real capital movement.
+        Unlike record_trade() this does NOT touch consecutive_losses or emit a
+        circuit-breaker check — operator overrides are intentional exits.
+        """
+        self._paper_balance += pnl
+        self._daily_pnl += pnl
+        if self._paper_balance > 0:
+            self.daily_drawdown = max(0.0, -self._daily_pnl / self._paper_balance)
+
+        if self._persist_balance is not None:
+            self._persist_balance(self._paper_balance)
+
     def record_loss(self) -> None:
         self._consecutive_losses += 1
 
@@ -141,6 +183,10 @@ class PortfolioMonitor:
         if self._paper_balance > 0:
             self.daily_drawdown = max(0.0, -self._daily_pnl / self._paper_balance)
         heartbeat_age = time.monotonic() - gateway.last_heartbeat_ts
+        # last_roundtrip_ms is set by CoinbaseGateway._get() on each REST call; it is
+        # stale between polls (same staleness caveat as heartbeat_age) but is the only
+        # round-trip signal available since the WS feed has no request/reply latency.
+        latency_ms = getattr(gateway, "last_roundtrip_ms", 0.0)
 
         if self.daily_drawdown >= cfg.DAILY_DRAWDOWN_LIMIT:
             return f"daily_drawdown={self.daily_drawdown:.3f}"
@@ -148,6 +194,8 @@ class PortfolioMonitor:
             return f"consecutive_losses={self._consecutive_losses}"
         if heartbeat_age >= cfg.HEARTBEAT_TIMEOUT_S:
             return f"heartbeat_age={heartbeat_age:.1f}s"
+        if latency_ms >= cfg.LATENCY_HALT_MS:
+            return f"latency_ms={latency_ms:.0f}"
         if self._shutdown_requested:
             return "shutdown_requested"
         return None

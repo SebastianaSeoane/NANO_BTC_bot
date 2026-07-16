@@ -367,3 +367,111 @@ async def test_checkpoint_path_uses_log_dir(tmp_path):
         f"checkpoint path {checkpoint_paths[-1]!r} is not under LOG_DIR {tmp_path}"
     )
     assert "startup_checkpoint.json" in checkpoint_paths[-1]
+
+
+# ── _is_full_stop (post-stop cooldown gate) ───────────────────────────────────
+
+def _trade(fsm_exit_state: int, exit_reason: str, pnl: float):
+    from models import TradeStats
+    return TradeStats(
+        direction="long", entry=100_000.0, exit=99_000.0, contracts=5,
+        pnl=pnl, slippage_bps=0.0, duration_s=60.0,
+        fsm_exit_state=fsm_exit_state, ts=0.0, exit_reason=exit_reason,
+    )
+
+
+def test_full_stop_triggers_cooldown():
+    """A full -1R initial stop (ENTERED + 'Stop' + negative PnL) qualifies."""
+    m = _import_main()
+    assert m._is_full_stop(_trade(0, "Stop", -52.0)) is True
+
+
+def test_tp1_partial_does_not_trigger_cooldown():
+    """Regression: TP1 partials are recorded with fsm_exit_state=ENTERED but must
+    NOT start the 25-minute post-stop cooldown (they are wins)."""
+    m = _import_main()
+    assert m._is_full_stop(_trade(0, "TP1", 30.0)) is False
+
+
+def test_time_exit_does_not_trigger_cooldown():
+    m = _import_main()
+    assert m._is_full_stop(_trade(0, "Time Exit", -4.0)) is False
+
+
+def test_breakeven_stop_in_entered_does_not_trigger_cooldown():
+    """Early-BE exits happen in ENTERED state with exit_reason='Stop' but ~0R PnL."""
+    m = _import_main()
+    assert m._is_full_stop(_trade(0, "Stop", 1.2)) is False
+
+
+def test_trail_stop_does_not_trigger_cooldown():
+    m = _import_main()
+    assert m._is_full_stop(_trade(2, "Trail Stop", -10.0)) is False
+
+
+def test_shutdown_close_does_not_trigger_cooldown():
+    m = _import_main()
+    assert m._is_full_stop(_trade(0, "Shutdown", -3.0)) is False
+
+
+# ── Gateway connect timeout (regression: infinite hang on bad credentials) ────
+
+@pytest.mark.asyncio
+async def test_gateway_connect_timeout_raises_instead_of_hanging(tmp_path):
+    """If gateway.connected never becomes True, main() must raise within the
+    configured timeout instead of spinning forever (e.g. bad API credentials)."""
+    sys.modules.pop("main", None)
+    import main as m
+
+    async def _hang():
+        await asyncio.sleep(9999)
+
+    mocks = _make_main_patches(tmp_path)
+    mocks["gateway_mock"].connected = False   # never connects
+    mocks["gateway_mock"].run = AsyncMock(side_effect=_hang)
+
+    patches = [
+        patch.object(m, "load_config", return_value=mocks["config_mock"]),
+        patch.object(m, "MetricsLogger"),
+        patch.object(m, "StructuredLogger"),
+        patch.object(m, "DiagnosticsCollector"),
+        patch.object(m, "ShadowTrader"),
+        patch.object(m, "DashboardServer"),
+        patch.object(m, "CoinbaseGateway", return_value=mocks["gateway_mock"]),
+        patch.object(m, "MarketDataEngine", return_value=mocks["mde_mock"]),
+        patch.object(m, "FeatureEngine", return_value=mocks["fe_mock"]),
+        patch.object(m, "_GATEWAY_CONNECT_TIMEOUT_S", 0.05),
+        patch("os.makedirs"),
+    ]
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        with pytest.raises(RuntimeError, match="did not connect"):
+            await m.main()
+
+
+# ── _save_balance (regression: re.sub silently no-ops when line is missing) ───
+
+def test_save_balance_replaces_existing_line(tmp_path, monkeypatch):
+    m = _import_main()
+    env = tmp_path / ".env"
+    env.write_text("CDP_KEY_NAME=x\nPAPER_BALANCE=1000.00\nMAX_LEVERAGE=3.0\n")
+    monkeypatch.setattr(m.os.path, "abspath", lambda _f: str(tmp_path / "main.py"))
+    m._save_balance(1234.56)
+    content = env.read_text()
+    assert "PAPER_BALANCE=1234.56" in content
+    assert "MAX_LEVERAGE=3.0" in content   # other lines untouched
+    assert content.count("PAPER_BALANCE=") == 1
+
+
+def test_save_balance_appends_when_line_missing(tmp_path, monkeypatch):
+    """Regression: re.sub() silently no-ops when PAPER_BALANCE isn't present —
+    the balance must still be written, not dropped."""
+    m = _import_main()
+    env = tmp_path / ".env"
+    env.write_text("CDP_KEY_NAME=x\nMAX_LEVERAGE=3.0\n")
+    monkeypatch.setattr(m.os.path, "abspath", lambda _f: str(tmp_path / "main.py"))
+    m._save_balance(500.25)
+    content = env.read_text()
+    assert "PAPER_BALANCE=500.25" in content
+    assert "MAX_LEVERAGE=3.0" in content

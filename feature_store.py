@@ -131,12 +131,16 @@ class FeatureEngine:
         trades = list(snapshot.last_trades)
 
         # ── Incremental trade slice for VWAP / volume profile ───────────────
+        # last_trades is a bounded deque: once full, len() saturates at maxlen and
+        # can no longer detect new trades (which froze VWAP/POC permanently).
+        # New trades are counted via the monotonic snapshot.trades_total instead.
         n_trades = len(trades)
-        if self._trades_processed_count > n_trades:
-            # Eviction: deque dropped old trades; restart from beginning
-            self._trades_processed_count = 0
-        new_trades = trades[self._trades_processed_count:]
-        self._trades_processed_count = n_trades
+        total = getattr(snapshot, "trades_total", 0)
+        if total <= 0:
+            total = n_trades   # counter not maintained (test/replay snapshots)
+        n_new = min(max(total - self._trades_processed_count, 0), n_trades)
+        new_trades = trades[n_trades - n_new:] if n_new > 0 else []
+        self._trades_processed_count = total
 
         # ── OFI (top-5 levels) ──────────────────────────────────────────────
         bids5 = snapshot.bids[:5]

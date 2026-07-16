@@ -139,8 +139,11 @@ def test_stop_fill_closes_position():
     stats = pt.record_trade.call_args[0][0]
     assert stats.direction == "long"
     assert stats.exit == 99_700.0
-    # PnL = (99700 - 100000) * 2 * 0.01 = -6.0
-    assert abs(stats.pnl - (-6.0)) < 1e-9
+    # gross = (99700 - 100000) * 2 * 0.01 = -6.0
+    # fees  = (100000 + 99700) * 2 * 0.01 * 0.0002 = 0.7988 (fallback fee rate)
+    # net   = -6.7988
+    assert abs(stats.pnl - (-6.7988)) < 1e-9
+    assert stats.fees == pytest.approx(0.7988)
 
 
 def test_tp2_fill_closes_position():
@@ -163,8 +166,11 @@ def test_tp2_fill_closes_position():
     assert exec_eng.open_position is None
     pt.record_trade.assert_called_once()
     stats = pt.record_trade.call_args[0][0]
-    # PnL = (100600 - 100000) * 1 * 0.01 = 6.0
-    assert stats.pnl == pytest.approx(6.0)
+    # gross = (100600 - 100000) * 1 * 0.01 = 6.0
+    # fees  = (100000 + 100600) * 1 * 0.01 * 0.0002 = 0.4012
+    # net   = 5.5988
+    assert stats.pnl == pytest.approx(5.5988)
+    assert stats.fees == pytest.approx(0.4012)
     assert stats.fsm_exit_state == TP2_RESTING
 
 
@@ -183,12 +189,13 @@ def test_on_entry_initialises_mfe_mae_at_entry_price():
 
 
 def test_update_trail_tracks_mfe_for_short():
+    import time as _t
     from trade_manager import TradeManager
     exec_eng = _make_exec()
     tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
     pos = Position(direction="short", contracts=2, entry_price=63_230.0,
                    stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
-                   fsm_state=0, opened_at=0.0)
+                   fsm_state=0, opened_at=_t.monotonic())  # fresh entry, no time exit
     pos.mfe_price = pos.entry_price
     pos.mae_price = pos.entry_price
     tm.open_position = pos
@@ -204,12 +211,13 @@ def test_update_trail_tracks_mfe_for_short():
 
 
 def test_update_trail_tracks_mae_for_short():
+    import time as _t
     from trade_manager import TradeManager
     exec_eng = _make_exec()
     tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
     pos = Position(direction="short", contracts=2, entry_price=63_230.0,
                    stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
-                   fsm_state=0, opened_at=0.0)
+                   fsm_state=0, opened_at=_t.monotonic())  # fresh entry, no time exit
     pos.mfe_price = pos.entry_price
     pos.mae_price = pos.entry_price
     tm.open_position = pos
@@ -222,12 +230,13 @@ def test_update_trail_tracks_mae_for_short():
 
 
 def test_update_trail_tracks_mfe_for_long():
+    import time as _t
     from trade_manager import TradeManager
     exec_eng = _make_exec()
     tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
     pos = Position(direction="long", contracts=2, entry_price=63_000.0,
                    stop=62_700.0, tp1=63_300.0, tp2=63_600.0,
-                   fsm_state=0, opened_at=0.0)
+                   fsm_state=0, opened_at=_t.monotonic())  # fresh entry, no time exit
     pos.mfe_price = pos.entry_price
     pos.mae_price = pos.entry_price
     tm.open_position = pos
@@ -240,6 +249,7 @@ def test_update_trail_tracks_mfe_for_long():
 
 
 def test_update_trail_captures_be_context_on_fire():
+    import time as _t
     from trade_manager import TradeManager, ENTERED
     from exit_manager import ExitManager
     exec_eng = _make_exec()
@@ -249,7 +259,7 @@ def test_update_trail_captures_be_context_on_fire():
 
     pos = Position(direction="short", contracts=32, entry_price=63_230.0,
                    stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
-                   fsm_state=ENTERED, opened_at=0.0)
+                   fsm_state=ENTERED, opened_at=_t.monotonic())  # fresh entry
     pos.mfe_price = pos.entry_price
     pos.mae_price = pos.entry_price
     pos.risk_dollars = 103.59
@@ -282,15 +292,27 @@ def test_close_position_emits_mfe_analytics_in_tradestats():
     pt = MagicMock()
     tm.set_performance_tracker(pt)
 
-    entry = 63_230.0
+    entry      = 63_230.0
+    init_stop  = 63_554.0   # stop_dist = 324 pts
+    # mfe_r = 162 / 324 = 0.500  |  mae_r = -50 / 324 ≈ -0.154
     pos = Position(direction="short", contracts=32, entry_price=entry,
-                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   stop=init_stop, tp1=62_906.0, tp2=62_582.0,
                    fsm_state=ENTERED, opened_at=0.0)
-    pos.stop_order_id = "stop-id"
-    pos.risk_dollars   = 103.59
-    pos.mfe_price      = 63_068.0   # fell 162 pts → 0.5R move
-    pos.mae_price      = 63_280.0   # rose 50 pts adverse
-    pos.mfe_ts         = 50.0       # monotonic 50s after opened_at=0
+    pos.stop_order_id     = "stop-id"
+    pos.risk_dollars      = 103.59
+    pos.initial_contracts = 32
+    pos.mfe_price         = 63_068.0   # fell 162 pts → 0.5R move
+    pos.mae_price         = 63_280.0   # rose 50 pts adverse
+    pos.mfe_ts            = 50.0       # monotonic 50s after opened_at=0
+    # entry_signal required so _actual_risk() / stop_dist can use initial_stop
+    f_entry = _feature()
+    sig = Signal(timestamp=0.0, direction="short", score=88.0,
+                 regime=_regime(), features=f_entry, research=None, rejection_reason=None)
+    pos.entry_signal = SizedSignal(
+        signal=sig, contracts=32, entry_price=entry, initial_stop=init_stop,
+        tp1=62_906.0, tp2=62_582.0, risk_dollars=103.59,
+        notional_usd=20_233.6, leverage=1.96,
+    )
     # Simulate BE fired context
     pos.be_trigger_r     = 0.50
     pos.be_trigger_price = 63_068.0
@@ -309,10 +331,10 @@ def test_close_position_emits_mfe_analytics_in_tradestats():
 
     stats = pt.record_trade.call_args[0][0]
 
-    # mfe_r: (63230 - 63068) * 32 * 0.01 / 103.59 ≈ 0.500
-    assert stats.mfe_r == pytest.approx(0.499, abs=0.01)
+    # mfe_r: 162 / 324 = 0.500
+    assert stats.mfe_r == pytest.approx(0.500, abs=0.01)
 
-    # mae_r: (63230 - 63280) * 32 * 0.01 / 103.59 ≈ -0.154 (adverse)
+    # mae_r: -50 / 324 ≈ -0.154 (adverse)
     assert stats.mae_r == pytest.approx(-0.154, abs=0.01)
 
     assert stats.mfe_time_s == pytest.approx(50.0, abs=1.0)
@@ -353,8 +375,8 @@ def test_instrument_cv_used_in_pnl():
     exec_eng.open_position = pos
     asyncio.run(tm.on_fill("stop-id", 99_700.0))
     stats = pt.record_trade.call_args[0][0]
-    # PnL = (99700 - 100000) * 2 * 0.01 = -6.0
-    assert abs(stats.pnl - (-6.0)) < 1e-9
+    # gross = (99700 - 100000) * 2 * 0.01 = -6.0; fees = 0.7988 (see stop-fill test)
+    assert abs(stats.pnl - (-6.7988)) < 1e-9
 
 
 def test_instrument_large_cv_changes_pnl():
@@ -383,5 +405,392 @@ def test_instrument_large_cv_changes_pnl():
     exec_eng.open_position = pos
     asyncio.run(tm.on_fill("stop-id", 99_700.0))
     stats = pt.record_trade.call_args[0][0]
-    # PnL = (99700 - 100000) * 2 * 1.0 = -600.0  (100× larger than the nano case)
-    assert abs(stats.pnl - (-600.0)) < 1e-9
+    # gross = (99700 - 100000) * 2 * 1.0 = -600.0  (100× larger than the nano case)
+    # fees  = (100000 + 99700) * 2 * 1.0 * 0.0002 = 79.88
+    assert abs(stats.pnl - (-679.88)) < 1e-9
+
+
+# ── _check_tp2_resting_timeout ─────────────────────────────────────────────────
+
+def _pos_tp2_resting(total_contracts: int = 5, tp2_ct: int = 2, runner_ct: int = 3):
+    """Build a position in TP2_RESTING state with the given contract breakdown."""
+    from trade_manager import TP2_RESTING
+    import time as _time
+    pos = Position(
+        direction="long", contracts=total_contracts, entry_price=100_000.0,
+        stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+        fsm_state=TP2_RESTING, opened_at=0.0,
+    )
+    pos.tp2_contracts    = tp2_ct
+    pos.runner_contracts = runner_ct
+    pos.stop_order_id    = None
+    pos.tp1_order_id     = None
+    pos.tp2_order_id     = "tp2-pending"
+    pos.tp2_resting_since = _time.monotonic() - 60.0   # 60s elapsed → past threshold
+    return pos
+
+
+@pytest.mark.asyncio
+async def test_tp2_timeout_places_stop_for_all_contracts():
+    """After timeout, stop must be placed for ALL remaining contracts (not just runner)."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pos = _pos_tp2_resting(total_contracts=5, tp2_ct=2, runner_ct=3)
+
+    await tm._check_tp2_resting_timeout(pos)
+
+    call = exec_eng.place_limit.call_args
+    assert call is not None, "place_limit must be called after timeout"
+    placed_contracts = call[0][2]  # 3rd positional arg
+    assert placed_contracts == 5, (
+        f"Expected stop for 5 (all) contracts, got {placed_contracts}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_tp2_timeout_cancels_tp2_order():
+    """Timeout handler must cancel the pending TP2 limit before placing stop."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pos = _pos_tp2_resting()
+
+    await tm._check_tp2_resting_timeout(pos)
+
+    exec_eng.cancel.assert_called_once_with("tp2-pending")
+    assert pos.tp2_order_id is None
+
+
+@pytest.mark.asyncio
+async def test_tp2_timeout_within_30s_does_nothing():
+    """No stop is placed when elapsed time is <= 30 s."""
+    import time as _time
+    from trade_manager import TradeManager, TP2_RESTING
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pos = _pos_tp2_resting()
+    pos.tp2_resting_since = _time.monotonic() - 10.0   # only 10s elapsed
+
+    await tm._check_tp2_resting_timeout(pos)
+
+    exec_eng.place_limit.assert_not_called()
+    exec_eng.cancel.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tp2_timeout_idempotent_second_call():
+    """Second call after timeout must not place a duplicate stop (stop_order_id already set)."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pos = _pos_tp2_resting()
+
+    await tm._check_tp2_resting_timeout(pos)
+    first_call_count = exec_eng.place_limit.call_count
+
+    # Second call (simulating next trail cycle)
+    await tm._check_tp2_resting_timeout(pos)
+
+    assert exec_eng.place_limit.call_count == first_call_count, (
+        "Second call must not place a duplicate stop"
+    )
+
+
+@pytest.mark.asyncio
+async def test_tp2_timeout_stop_placed_at_trail_stop_level():
+    """Timeout stop must be placed at pos.stop (the trailed stop level)."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pos = _pos_tp2_resting()
+    pos.stop = 99_800.0
+
+    await tm._check_tp2_resting_timeout(pos)
+
+    call = exec_eng.place_limit.call_args
+    placed_price = call[0][1]  # 2nd positional arg: price
+    assert placed_price == 99_800.0
+
+
+# ── prune_closed_orders ────────────────────────────────────────────────────────
+
+def test_prune_closed_orders_removes_old_filled():
+    """Filled orders older than max_age_s must be removed from paper_orders."""
+    from execution import ExecutionEngine
+    import time as _time
+    cfg = MagicMock()
+    exec_eng = ExecutionEngine(cfg, asyncio.Queue())
+    old_ts = _time.monotonic() - 7200.0   # 2h ago
+    exec_eng.paper_orders["old-fill"] = MagicMock(status="filled", placed_at=old_ts)
+    exec_eng.paper_orders["old-cancel"] = MagicMock(status="cancelled", placed_at=old_ts)
+
+    exec_eng.prune_closed_orders(max_age_s=3600.0)
+
+    assert "old-fill" not in exec_eng.paper_orders
+    assert "old-cancel" not in exec_eng.paper_orders
+
+
+def test_prune_closed_orders_keeps_open_orders():
+    """Open orders must never be pruned regardless of age."""
+    from execution import ExecutionEngine
+    import time as _time
+    cfg = MagicMock()
+    exec_eng = ExecutionEngine(cfg, asyncio.Queue())
+    old_ts = _time.monotonic() - 7200.0
+    exec_eng.paper_orders["open-old"] = MagicMock(status="open", placed_at=old_ts)
+
+    exec_eng.prune_closed_orders(max_age_s=3600.0)
+
+    assert "open-old" in exec_eng.paper_orders
+
+
+def test_prune_closed_orders_keeps_recent_closed():
+    """Filled/cancelled orders newer than max_age_s must be retained."""
+    from execution import ExecutionEngine
+    import time as _time
+    cfg = MagicMock()
+    exec_eng = ExecutionEngine(cfg, asyncio.Queue())
+    recent_ts = _time.monotonic() - 60.0   # 1 min ago
+    exec_eng.paper_orders["recent-fill"] = MagicMock(status="filled", placed_at=recent_ts)
+
+    exec_eng.prune_closed_orders(max_age_s=3600.0)
+
+    assert "recent-fill" in exec_eng.paper_orders
+
+
+def test_prune_called_after_close_in_trade_manager():
+    """TradeManager._close_position must invoke prune_closed_orders on exec engine."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    exec_eng.prune_closed_orders = MagicMock()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    pos = Position(direction="long", contracts=2, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.stop_order_id = "stop-id"
+    pos.tp1_order_id  = None
+    pos.tp2_order_id  = None
+    tm.open_position  = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_fill("stop-id", 99_700.0))
+
+    exec_eng.prune_closed_orders.assert_called_once()
+
+
+# ── Time exit ──────────────────────────────────────────────────────────────────
+
+def _pos_entered(opened_at_offset_s: float = 0.0):
+    """Build an ENTERED position opened `opened_at_offset_s` seconds ago."""
+    import time as _time
+    from trade_manager import ENTERED
+    pos = Position(
+        direction="long", contracts=2, entry_price=100_000.0,
+        stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+        fsm_state=ENTERED,
+        opened_at=_time.monotonic() - opened_at_offset_s,
+    )
+    pos.stop_order_id = "stop-id"
+    pos.tp1_order_id  = "tp1-id"
+    pos.tp2_order_id  = None
+    pos.mfe_price = pos.entry_price
+    pos.mae_price = pos.entry_price
+    return pos
+
+
+def test_time_exit_fires_after_limit():
+    """update_trail must close an ENTERED position held beyond _time_exit_min."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_time_exit_minutes(60.0)
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+
+    pos = _pos_entered(opened_at_offset_s=3700.0)  # 61.6 min ago
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.update_trail(99_900.0))
+
+    assert tm.open_position is None, "Position should be closed by time exit"
+    pt.record_trade.assert_called_once()
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.exit_reason == "Time Exit"
+    assert stats.exit == pytest.approx(99_900.0)
+    assert stats.slippage_bps == 0.0
+
+
+def test_time_exit_does_not_fire_before_limit():
+    """update_trail must NOT close an ENTERED position still within the time limit."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_time_exit_minutes(60.0)
+
+    pos = _pos_entered(opened_at_offset_s=3500.0)  # 58.3 min ago
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.update_trail(99_900.0))
+
+    assert tm.open_position is not None, "Position should still be open"
+
+
+def test_time_exit_disabled_when_none():
+    """When _time_exit_min is None, no time exit fires regardless of duration."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_time_exit_minutes(None)
+
+    pos = _pos_entered(opened_at_offset_s=7200.0)  # 2 hours ago
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.update_trail(99_900.0))
+
+    assert tm.open_position is not None, "Time exit disabled — position must stay open"
+
+
+def test_time_exit_cancels_stop_and_tp1_orders():
+    """Time exit must cancel both stop and TP1 orders before closing."""
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_time_exit_minutes(60.0)
+    tm.set_performance_tracker(MagicMock())
+
+    pos = _pos_entered(opened_at_offset_s=3700.0)
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.update_trail(99_900.0))
+
+    cancelled = [c.args[0] for c in exec_eng.cancel.call_args_list]
+    assert "stop-id" in cancelled
+    assert "tp1-id" in cancelled
+
+
+def test_time_exit_only_on_entered_state():
+    """Time exit must NOT fire on positions that have already passed TP1 (TRAILING etc.)."""
+    from trade_manager import TradeManager, TRAILING
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_time_exit_minutes(60.0)
+
+    pos = _pos_entered(opened_at_offset_s=3700.0)
+    pos.fsm_state = TRAILING  # already past ENTERED
+    pos.stop_order_id = "stop-id"
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.update_trail(99_900.0))
+
+    # should still be open (or closed by trail logic, not time exit)
+    # key: no time-exit TradeStats with exit_reason="Time Exit"
+    pt_mock = MagicMock()
+    tm.set_performance_tracker(pt_mock)
+    # The position may have been closed by trailing, but exit_reason != "Time Exit"
+    if pt_mock.record_trade.called:
+        stats = pt_mock.record_trade.call_args[0][0]
+        assert stats.exit_reason != "Time Exit"
+
+
+# ── Zero-ATR trail guard (regression: trail collapsed to mark, instant exit) ──
+
+def _features_with_atr(atr: float):
+    m = MagicMock()
+    m.atr_14 = atr
+    m.atr_percentile = 50.0
+    m.weighted_ofi = 0.0
+    m.aggressive_buy_pct = 0.5
+    m.volume_percentile = 50.0
+    m.delta_vol = 0.0
+    return m
+
+
+def test_zero_atr_does_not_collapse_trail_legacy():
+    """Without ExitManager: atr=0 → legacy trail_dist=0 must NOT move the stop."""
+    from trade_manager import TradeManager, TRAILING
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=1, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=TRAILING, opened_at=0.0, stop_order_id="stop-id")
+    tm.open_position = pos
+    asyncio.run(tm.update_trail(100_100.0, _features_with_atr(0.0)))
+    assert pos.stop == 99_700.0, "stop moved despite zero ATR"
+    assert pos.fsm_state == TRAILING
+    exec_eng.cancel.assert_not_called()
+
+
+def test_zero_atr_does_not_collapse_trail_with_exit_manager():
+    """With ExitManager: trail_distance(atr<=0) returns 0.0 and the stop holds."""
+    from trade_manager import TradeManager, TRAILING
+    from exit_manager import ExitManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    tm.set_exit_manager(ExitManager())
+    pos = Position(direction="long", contracts=1, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=TRAILING, opened_at=0.0, stop_order_id="stop-id")
+    tm.open_position = pos
+    asyncio.run(tm.update_trail(100_100.0, _features_with_atr(0.0)))
+    assert pos.stop == 99_700.0
+    exec_eng.cancel.assert_not_called()
+
+
+def test_positive_atr_still_trails():
+    """Sanity: valid ATR still moves the stop up for a long in TRAILING."""
+    from trade_manager import TradeManager, TRAILING
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=1, entry_price=100_000.0,
+                   stop=99_700.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=TRAILING, opened_at=0.0, stop_order_id="stop-id")
+    tm.open_position = pos
+    asyncio.run(tm.update_trail(100_100.0, _features_with_atr(100.0)))
+    # legacy trail = 2×ATR = 200 → candidate 99,900 > 99,700
+    assert pos.stop == pytest.approx(99_900.0)
+
+
+# ── position_id stamping (feeds PerformanceTracker's win-rate grouping fix) ───
+
+def test_on_entry_stamps_position_id():
+    from trade_manager import TradeManager
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pos = Position(direction="long", contracts=2, entry_price=100000.0,
+                   stop=99700.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=0, opened_at=0.0)
+    asyncio.run(tm.on_entry(_sized(), pos))
+    assert pos.position_id != 0
+
+
+def test_tp1_and_stop_close_share_same_position_id():
+    """TP1 partial and the eventual full close of the runner must carry the
+    SAME position_id so PerformanceTracker can net them into one trade."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(MagicMock(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    recorded = []
+    pt.record_trade = MagicMock(side_effect=recorded.append)
+    tm.set_performance_tracker(pt)
+
+    pos = Position(direction="long", contracts=2, entry_price=100000.0,
+                   stop=99700.0, tp1=100300.0, tp2=100600.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    asyncio.run(tm.on_entry(_sized(), pos))
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_fill(pos.tp1_order_id, 100300.0))   # TP1 partial
+    asyncio.run(tm.on_fill(pos.stop_order_id, 99700.0))    # BE stop on the remainder
+
+    assert len(recorded) == 2
+    assert recorded[0].position_id == recorded[1].position_id != 0

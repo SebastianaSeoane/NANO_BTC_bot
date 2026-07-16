@@ -15,7 +15,8 @@ _TP1_HIT  = 1
 class _ShadowPosition:
     """Mirrors the real TradeManager FSM without touching the exchange."""
 
-    def __init__(self, sized: SizedSignal, entry_price: float, cv: float) -> None:
+    def __init__(self, sized: SizedSignal, entry_price: float, cv: float,
+                 fee_pct: float = 0.0) -> None:
         self.direction  = sized.signal.direction
         self.contracts  = sized.contracts
         self.entry      = entry_price
@@ -25,33 +26,42 @@ class _ShadowPosition:
         self.state      = _ENTERED
         self.opened_at  = time.monotonic()
         self._cv        = cv
+        self._fee_pct   = fee_pct
         # TP1 closes half; remaining rides to TP2
         half            = max(1, sized.contracts // 2)
         self._half      = half
         self._rest      = sized.contracts - half
         self._realized  = 0.0
 
+    def _fees(self, exit_price: float, contracts: int) -> float:
+        """Round-trip fees for a closed chunk (entry + exit notional × taker rate)."""
+        return (self.entry + exit_price) * contracts * self._cv * self._fee_pct
+
     def update(self, mark: float) -> dict | None:
         """Return close record when position is finished, else None."""
         is_long = self.direction == "long"
 
-        # P&L: price_change × contracts × contract_size BTC/contract
+        # P&L: price_change × contracts × contract_size BTC/contract, net of fees
         if self.state == _ENTERED:
             if (is_long and mark <= self.stop) or (not is_long and mark >= self.stop):
-                pnl = (self.stop - self.entry) * self.contracts * self._cv * (1 if is_long else -1)
+                pnl = ((self.stop - self.entry) * self.contracts * self._cv * (1 if is_long else -1)
+                       - self._fees(self.stop, self.contracts))
                 return self._close(self.stop, "stop", self._realized + pnl)
             if (is_long and mark >= self.tp1) or (not is_long and mark <= self.tp1):
-                pnl_half = (self.tp1 - self.entry) * self._half * self._cv * (1 if is_long else -1)
+                pnl_half = ((self.tp1 - self.entry) * self._half * self._cv * (1 if is_long else -1)
+                            - self._fees(self.tp1, self._half))
                 self._realized += pnl_half
                 self.stop   = self.entry   # move stop to breakeven
                 self.state  = _TP1_HIT
 
         if self.state == _TP1_HIT:
             if (is_long and mark <= self.stop) or (not is_long and mark >= self.stop):
-                pnl = (self.stop - self.entry) * self._rest * self._cv * (1 if is_long else -1)
+                pnl = ((self.stop - self.entry) * self._rest * self._cv * (1 if is_long else -1)
+                       - self._fees(self.stop, self._rest))
                 return self._close(self.stop, "be_stop", self._realized + pnl)
             if (is_long and mark >= self.tp2) or (not is_long and mark <= self.tp2):
-                pnl = (self.tp2 - self.entry) * self._rest * self._cv * (1 if is_long else -1)
+                pnl = ((self.tp2 - self.entry) * self._rest * self._cv * (1 if is_long else -1)
+                       - self._fees(self.tp2, self._rest))
                 return self._close(self.tp2, "tp2", self._realized + pnl)
 
         return None
@@ -75,12 +85,13 @@ class ShadowTrader:
     def __init__(self, diagnostics, instrument: "Instrument | None" = None) -> None:
         self._diag      = diagnostics
         self._cv        = instrument.contract_size if instrument is not None else 0.01
+        self._fee_pct   = instrument.fee_taker_pct if instrument is not None else 0.0002
         self._positions: list[_ShadowPosition] = []
 
     def enter(self, sized: SizedSignal, mark_price: float) -> None:
         if mark_price <= 0:
             return
-        pos = _ShadowPosition(sized, mark_price, self._cv)
+        pos = _ShadowPosition(sized, mark_price, self._cv, self._fee_pct)
         self._positions.append(pos)
         self._diag.record_shadow_open()
         logger.info(

@@ -62,6 +62,18 @@ class OrderBookEngine:
             elif event["type"] == "update":
                 if self._sequence is not None and sequence is not None:
                     if sequence != self._sequence + 1:
+                        # NOTE: sequence_num appears to be a single counter shared
+                        # across the WHOLE connection (all subscribed channels), not
+                        # scoped to level2 alone — messages from ticker/trades/candles/
+                        # heartbeats interleaved between two l2_data messages will
+                        # legitimately advance this counter. Checking contiguity
+                        # against only the l2_data-filtered stream produces frequent
+                        # false positives (confirmed in production: gaps of 1-2 every
+                        # few hundred ms, matching combined multi-channel traffic
+                        # volume, not real message loss). Logged at debug only —
+                        # do NOT act on this without a properly validated per-channel
+                        # signal; both a resubscribe and a forced reconnect were tried
+                        # and each caused a live incident from this false-positive rate.
                         logger.debug(
                             "Book sequence gap: expected %d got %d",
                             self._sequence + 1, sequence,

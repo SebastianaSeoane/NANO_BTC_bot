@@ -50,7 +50,7 @@ class BreakevenConfig:
     rests inside the spread rather than exactly at entry.
     """
     enabled:         bool  = True
-    trigger_r:       float = 0.5     # activate when cumulative P&L ≥ this × risk_dollars
+    trigger_r:       float = 0.30    # activate when cumulative P&L ≥ this × risk_dollars
     offset_ticks:    float = 2.0     # ticks beyond entry (safety buffer)
     tick_size:       float = 0.50    # legacy default (BTC-PERP-INTX $0.50); override with instrument.tick_size
     include_fees:    bool  = True
@@ -155,7 +155,12 @@ class ExitManager:
         Never raises; returns the fallback on bad input.
         The returned distance is always non-negative.
         """
-        if not self._trail.enabled or atr <= 0:
+        if atr <= 0:
+            # Bad/missing volatility data. Return 0.0 so the caller holds the
+            # current stop — a zero (or negative) trail distance would collapse
+            # the stop onto the mark and exit the position instantly.
+            return 0.0
+        if not self._trail.enabled:
             return atr * self._trail.fallback_mult
 
         cfg = self._trail

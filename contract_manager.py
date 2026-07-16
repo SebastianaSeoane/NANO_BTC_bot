@@ -114,11 +114,17 @@ class ContractManager:
         gateway,
         execution_engine,
         market_snapshot,
+        trade_manager=None,
     ) -> None:
         """Close any open position and re-subscribe to the new front-month contract.
 
         Rollover policy: close-only. The strategy opens a new position
         naturally when the next signal fires in the new contract.
+
+        When trade_manager is provided the forced close is routed through
+        TradeManager._close_position so the PnL is booked to the paper balance
+        and recorded to trades.jsonl (exit_reason="Rollover"). Without it the
+        PnL is only logged — balance and analytics silently miss the close.
         """
         pos = execution_engine.open_position
         mark = market_snapshot.mark_price if market_snapshot else 0.0
@@ -129,10 +135,15 @@ class ContractManager:
                 pos.direction, pos.contracts, mark, self.active_symbol,
             )
             await execution_engine.cancel_all()
-            mult = 1 if pos.direction == "long" else -1
-            pnl = (mark - pos.entry_price) * pos.contracts * self._instrument.contract_size * mult
-            logger.info("ROLLOVER P&L: %.4f USD", pnl)
-            execution_engine.open_position = None
+            if trade_manager is not None and trade_manager.open_position is pos:
+                await trade_manager._close_position(
+                    pos, mark, pos.fsm_state, exit_reason_override="Rollover",
+                )
+            else:
+                mult = 1 if pos.direction == "long" else -1
+                pnl = (mark - pos.entry_price) * pos.contracts * self._instrument.contract_size * mult
+                logger.info("ROLLOVER P&L (NOT booked — no trade_manager): %.4f USD", pnl)
+                execution_engine.open_position = None
 
         # Fetch new front-month
         old_symbol = self.active_symbol

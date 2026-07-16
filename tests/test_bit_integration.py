@@ -45,6 +45,7 @@ def _config():
     c = MagicMock()
     c.MAX_LEVERAGE = 3.0
     c.LIQ_SAFETY_RATIO = 0.30
+    c.RISK_PCT = 0.01
     return c
 
 
@@ -81,8 +82,9 @@ def test_pnl_math_unchanged_for_bit():
 
     asyncio.run(tm.on_fill("stop-id", 99_700.0))
     stats = pt.record_trade.call_args[0][0]
-    # PnL = (99700 - 100000) × 2 × 0.01 = -6.0 — unchanged from pre-migration
-    assert abs(stats.pnl - (-6.0)) < 1e-9
+    # gross = (99700 - 100000) × 2 × 0.01 = -6.0 — unchanged from pre-migration
+    # fees  = (100000 + 99700) × 2 × 0.01 × 0.0002 = 0.7988
+    assert abs(stats.pnl - (-6.7988)) < 1e-9
 
 
 # ── Risk sizing uses Instrument ──────────────────────────────────────────────
@@ -227,8 +229,8 @@ def test_shadow_trader_uses_bit_contract_size():
     st.update(99_700.0)  # trigger stop
 
     result = diag.record_shadow_close.call_args[0][0]
-    # PnL = (99700 - 100000) × 2 × 0.01 = -6.0
-    assert abs(result["pnl"] - (-6.0)) < 1e-9
+    # gross = (99700 - 100000) × 2 × 0.01 = -6.0; fees = 0.7988
+    assert abs(result["pnl"] - (-6.7988)) < 1e-9
 
 
 # ── Gateway active_product_id updated by ContractManager ─────────────────────

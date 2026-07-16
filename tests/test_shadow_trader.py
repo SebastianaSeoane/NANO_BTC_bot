@@ -64,8 +64,9 @@ def test_shadow_no_instrument_enter_and_stop():
     assert len(st._positions) == 0
     diag.record_shadow_close.assert_called_once()
     result = diag.record_shadow_close.call_args[0][0]
-    # PnL = (99700 - 100000) * 2 * 0.01 * 1 = -6.0
-    assert abs(result["pnl"] - (-6.0)) < 1e-9
+    # gross = (99700 - 100000) * 2 * 0.01 * 1 = -6.0
+    # fees  = (100000 + 99700) * 2 * 0.01 * 0.0002 = 0.7988 (fallback fee rate)
+    assert abs(result["pnl"] - (-6.7988)) < 1e-9
     assert result["exit_reason"] == "stop"
 
 
@@ -83,10 +84,10 @@ def test_shadow_no_instrument_tp2():
     st.update(100_600.0)
     assert len(st._positions) == 0
     result = diag.record_shadow_close.call_args[0][0]
-    # tp1_pnl = (100300-100000)*1*0.01 = 3.0
-    # tp2_pnl = (100600-100000)*1*0.01 = 6.0
-    # total = 9.0
-    assert abs(result["pnl"] - 9.0) < 1e-9
+    # tp1: gross=(100300-100000)*1*0.01=3.0; fees=(100000+100300)*1*0.01*0.0002=0.4006 → net=2.5994
+    # tp2: gross=(100600-100000)*1*0.01=6.0; fees=(100000+100600)*1*0.01*0.0002=0.4012 → net=5.5988
+    # total = 8.1982
+    assert abs(result["pnl"] - 8.1982) < 1e-9
     assert result["exit_reason"] == "tp2"
 
 
@@ -100,7 +101,7 @@ def test_shadow_bit_instrument_stop():
     st.update(99_700.0)
     assert len(st._positions) == 0
     result = diag.record_shadow_close.call_args[0][0]
-    assert abs(result["pnl"] - (-6.0)) < 1e-9
+    assert abs(result["pnl"] - (-6.7988)) < 1e-9
 
 
 # ── Large contract instrument ─────────────────────────────────────────────────
@@ -118,8 +119,9 @@ def test_shadow_large_instrument_scales_pnl():
     st.enter(_sized("long", 2), 100_000.0)
     st.update(99_700.0)
     result = diag.record_shadow_close.call_args[0][0]
-    # PnL = (99700 - 100000) * 2 * 1.0 = -600.0
-    assert abs(result["pnl"] - (-600.0)) < 1e-9
+    # gross = (99700 - 100000) * 2 * 1.0 = -600.0
+    # fees  = (100000 + 99700) * 2 * 1.0 * 0.0002 = 79.88
+    assert abs(result["pnl"] - (-679.88)) < 1e-9
 
 
 # ── Short direction ───────────────────────────────────────────────────────────
@@ -143,6 +145,7 @@ def test_shadow_short_stop():
     st.update(100_300.0)
     assert len(st._positions) == 0
     result = diag.record_shadow_close.call_args[0][0]
-    # PnL = (100300 - 100000) * 2 * 0.01 * -1 = -6.0
-    assert abs(result["pnl"] - (-6.0)) < 1e-9
+    # gross = (100300 - 100000) * 2 * 0.01 * -1 = -6.0
+    # fees  = (100000 + 100300) * 2 * 0.01 * 0.0002 = 0.8012
+    assert abs(result["pnl"] - (-6.8012)) < 1e-9
     assert result["exit_reason"] == "stop"

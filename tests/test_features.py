@@ -195,3 +195,48 @@ def test_feature_engine_get_state_returns_lists_not_deques():
     serialised = json.dumps(state)
     assert serialised  # no TypeError
     assert isinstance(state["bandwidth_history"], list)
+
+
+# ── VWAP freeze regression (trades_total counter) ─────────────────────────────
+# last_trades is a deque(maxlen=500): once saturated, len() stops changing and the
+# old count-based slicing saw zero "new" trades forever, freezing VWAP/POC.
+
+import pytest
+from models import Trade as _Trade
+
+
+def test_vwap_updates_after_trade_deque_saturation():
+    snap = _make_snapshot(n_candles=25, n_trades=500)   # deque full (maxlen=500)
+    snap.trades_total = 500
+    fe = FeatureEngine()
+    f1 = fe.compute(snap)
+    assert f1.vwap == pytest.approx(100_000.0)
+
+    # 100 new trades at a different price; deque evicts 100 old, len() stays 500
+    for i in range(100):
+        snap.last_trades.append(
+            _Trade(price=110_000.0, size=0.5, direction="buy", ts=600_000 + i))
+        snap.trades_total += 1
+
+    f2 = fe.compute(snap)
+    expected = (500 * 0.5 * 100_000.0 + 100 * 0.5 * 110_000.0) / (600 * 0.5)
+    assert f2.vwap == pytest.approx(expected), "VWAP froze after deque saturation"
+
+
+def test_vwap_does_not_double_count_without_new_trades():
+    snap = _make_snapshot(n_candles=25, n_trades=500)
+    snap.trades_total = 500
+    fe = FeatureEngine()
+    f1 = fe.compute(snap)
+    f2 = fe.compute(snap)   # no new trades between computes
+    assert f2.vwap == pytest.approx(f1.vwap)
+    assert fe._vwap_cum_vol == pytest.approx(500 * 0.5)
+
+
+def test_vwap_fallback_when_counter_not_maintained():
+    """Snapshots that never set trades_total (test/replay harnesses) still process
+    the deque contents on first compute."""
+    snap = _make_snapshot(n_candles=25, n_trades=50)    # trades_total left at 0
+    fe = FeatureEngine()
+    f = fe.compute(snap)
+    assert f.vwap == pytest.approx(100_000.0)
