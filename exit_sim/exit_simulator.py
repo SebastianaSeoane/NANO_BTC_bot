@@ -89,12 +89,6 @@ _REGIME_PARAMS = {
     "T": {"stop_mult": 1.0, "trail_mult": 1.5},  # trend_continuation uses same as A
 }
 
-# Multi-trade positions: trade indices (0-based) that belong together
-_POSITION_GROUPS = {
-    "P09": [8, 9, 10],   # T09, T10, T11  (TP1+TP2+Runner)
-    "P12": [13, 14],     # T14, T15       (TP1+Trail)
-}
-
 
 def _leg_fee(record: dict) -> float:
     """Actual round-trip fee for one trade leg.
@@ -233,11 +227,13 @@ def _reconstruct_mae(record: dict, stop_dist: float) -> float:
 
 def load_positions(path: str | Path = "logs/trades.jsonl") -> list[PositionRecord]:
     """
-    Load trades.jsonl and reconstruct 17 position records.
+    Load trades.jsonl and reconstruct position records.
 
-    Trade records T09+T10+T11 are merged into P09 (TP1+TP2+Runner of same long).
-    Trade records T14+T15 are merged into P12 (TP1+Trail of same short).
-    All others map 1:1.
+    Only one position is ever open at a time in this bot (risk.py rejects new
+    signals while a position is open), so consecutive raw records sharing the
+    same direction AND entry price are unambiguously legs of the same logical
+    position (e.g. a TP1 partial followed by the eventual TP2/Trail/
+    Runner-Stop/Stop close of the remaining contracts).
     """
     raw: list[dict] = []
     with open(path, encoding="utf-8") as fh:
@@ -245,41 +241,23 @@ def load_positions(path: str | Path = "logs/trades.jsonl") -> list[PositionRecor
             line = line.strip()
             if line:
                 raw.append(json.loads(line))
+    raw.sort(key=lambda r: r.get("ts", 0.0))
 
-    # Identify grouped indices (0-based)
-    grouped_indices: set[int] = set()
-    for g in _POSITION_GROUPS.values():
-        grouped_indices.update(g)
-
-    # Build an ordered manifest: (first_record_index, is_group, key)
-    # so positions come out in chronological order.
-    manifest: list[tuple[int, bool, object]] = []
-    # Determine which index each group starts at
-    group_by_start: dict[int, tuple[str, list[int]]] = {
-        indices[0]: (name, indices)
-        for name, indices in _POSITION_GROUPS.items()
-    }
-    emitted: set[int] = set()
-    for idx in range(len(raw)):
-        if idx in emitted:
-            continue
-        if idx in group_by_start:
-            name, indices = group_by_start[idx]
-            manifest.append((idx, True, (name, indices)))
-            emitted.update(indices)
-        elif idx not in grouped_indices:
-            manifest.append((idx, False, idx))
-            emitted.add(idx)
+    groups: list[list[dict]] = []
+    for r in raw:
+        if (groups
+                and r["direction"] == groups[-1][0]["direction"]
+                and abs(r["entry"] - groups[-1][0]["entry"]) < 1e-6):
+            groups[-1].append(r)
+        else:
+            groups.append([r])
 
     positions: list[PositionRecord] = []
-    for pos_num, (first_idx, is_group, key) in enumerate(manifest, start=1):
-        if is_group:
-            group_name, indices = key  # type: ignore[misc]
-            group_records = [raw[i] for i in indices]
-            _build_group(pos_num, group_name, group_records, positions)
+    for pos_num, records in enumerate(groups, start=1):
+        if len(records) == 1:
+            _build_single(pos_num, records, positions)
         else:
-            _build_single(pos_num, [raw[first_idx]], positions)
-
+            _build_group(pos_num, records, positions)
     return positions
 
 
@@ -345,7 +323,6 @@ def _build_single(pos_num: int, records: list[dict], out: list[PositionRecord]) 
 
 def _build_group(
     pos_num: int,
-    group_name: str,
     records: list[dict],
     out: list[PositionRecord],
 ) -> None:

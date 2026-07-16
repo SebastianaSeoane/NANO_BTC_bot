@@ -195,3 +195,25 @@ def test_position_fee_r_is_positive_and_reduces_r():
         assert p.total_fee_usd > 0, f"{p.pos_id} has non-positive total_fee_usd"
         assert p.fee_r > 0, f"{p.pos_id} has non-positive fee_r"
         assert (p.corrected_r - p.fee_r) < p.corrected_r
+
+
+def test_general_grouping_produces_35_positions_from_45_legs():
+    """The frozen fixture has 45 leg records; general same-direction/
+    same-entry grouping must reconstruct exactly 35 logical positions."""
+    positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
+    assert len(positions) == 35
+
+
+def test_general_grouping_still_merges_p09_and_p12_correctly():
+    """Regression: the old hardcoded _POSITION_GROUPS manifest merged
+    T09+T10+T11 into P09 and T14+T15 into P12. General grouping must
+    reproduce the exact same merges for these positions."""
+    positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
+    pos_map = {p.pos_id: p for p in positions}
+    p09 = pos_map["P09"]
+    assert p09.exit_type == "TP_HIT"
+    assert abs(p09.corrected_r - 2.032) < 0.01
+    assert abs(p09.stop_dist - 132.6) < 1.0
+    p12 = pos_map["P12"]
+    assert p12.exit_type == "TP_HIT"
+    assert abs(p12.corrected_r - 0.583) < 0.01
