@@ -27,6 +27,7 @@ class FeatureEngine:
         self._atr_history: deque[float] = deque(maxlen=500)
         self._volume_history: deque[float] = deque(maxlen=500)
         self._prev_atr: float | None = None
+        self._trend_ema: float | None = None
         self._last_candle_ts: int = -1  # guards per-bar history updates
         self._vwap_cum_pv: float = 0.0
         self._vwap_cum_vol: float = 0.0
@@ -54,6 +55,21 @@ class FeatureEngine:
             tr = max(c.high - c.low, abs(c.high - pc), abs(c.low - pc))
             self._prev_atr = self._prev_atr * (13 / 14) + tr * (1 / 14)
         return self._prev_atr
+
+    def _trend_ema_update(self, candles: list, period: int = 80) -> float:
+        """Slow EMA (80 bars x 3min = 4h) — higher-timeframe trend proxy.
+
+        Seeded from the SMA of whatever history is available (checkpoint
+        preload or live accumulation), then updated incrementally once per
+        new bar — same discipline as _wilder_atr.
+        """
+        if self._trend_ema is None:
+            seed_n = min(period, len(candles))
+            self._trend_ema = sum(c.close for c in candles[-seed_n:]) / seed_n
+        else:
+            alpha = 2.0 / (period + 1)
+            self._trend_ema = self._trend_ema * (1 - alpha) + candles[-1].close * alpha
+        return self._trend_ema
 
     def _seed_histories(self, candles: list) -> None:
         """Populate histories from all bars in the initial warm-up snapshot.
@@ -108,6 +124,7 @@ class FeatureEngine:
             "volume_history": list(self._volume_history),
             "atr_history": list(self._atr_history),
             "last_candle_ts": self._last_candle_ts,
+            "trend_ema": self._trend_ema,
         }
 
     def restore_state(self, state: dict) -> None:
@@ -122,6 +139,9 @@ class FeatureEngine:
             state["atr_history"], maxlen=self._atr_history.maxlen
         )
         self._last_candle_ts = state["last_candle_ts"]
+        # .get(): checkpoints written before trend_ema existed lack this key —
+        # falls back to None, which re-seeds from the SMA on the next compute().
+        self._trend_ema = state.get("trend_ema")
 
     def compute(self, snapshot: MarketSnapshot) -> FeatureSnapshot | None:
         if len(snapshot.candles_3m) < 20:
@@ -194,8 +214,10 @@ class FeatureEngine:
                 self._volume_history.append(last_vol)
                 atr_14 = self._wilder_atr(candles, update=True)
                 self._atr_history.append(atr_14)
+            trend_ema = self._trend_ema_update(candles)
         else:
             atr_14 = self._wilder_atr(candles, update=False)
+            trend_ema = self._trend_ema if self._trend_ema is not None else self._trend_ema_update(candles)
 
         bandwidth_percentile = _percentile_rank(bandwidth, self._bandwidth_history)
         atr_percentile      = _percentile_rank(atr_14, self._atr_history)
@@ -251,6 +273,7 @@ class FeatureEngine:
             equity=snapshot.equity,
             vwap=vwap,
             poc_price=poc_price,
+            trend_ema=trend_ema,
         )
 
 

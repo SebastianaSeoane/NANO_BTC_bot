@@ -354,6 +354,46 @@ def test_close_position_emits_mfe_analytics_in_tradestats():
     assert stats.volume_pct_at_exit == pytest.approx(60.0)
 
 
+def test_close_position_stamps_trend_ema_from_entry_signal():
+    """trend_ema (higher-timeframe trend proxy) must flow from the entry
+    signal's feature snapshot onto the closed TradeStats row — logging-only,
+    but needed for the entry-quality analysis this is being built for."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+
+    entry = 63_230.0
+    pos = Position(direction="short", contracts=32, entry_price=entry,
+                   stop=63_554.0, tp1=62_906.0, tp2=62_582.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    pos.stop_order_id     = "stop-id"
+    pos.risk_dollars      = 103.59
+    pos.initial_contracts = 32
+    pos.mfe_price         = entry
+    pos.mae_price         = entry
+
+    f_entry = _feature()
+    f_entry.trend_ema = 63_800.0   # above entry: short is trend-aligned
+    sig = Signal(timestamp=0.0, direction="short", score=88.0,
+                 regime=_regime(), features=f_entry, research=None, rejection_reason=None)
+    pos.entry_signal = SizedSignal(
+        signal=sig, contracts=32, entry_price=entry, initial_stop=63_554.0,
+        tp1=62_906.0, tp2=62_582.0, risk_dollars=103.59,
+        notional_usd=20_233.6, leverage=1.96,
+    )
+    pos.last_features = _feature()
+
+    tm.open_position = pos
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_fill("stop-id", 63_207.354))
+
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.trend_ema == pytest.approx(63_800.0)
+
+
 def test_instrument_cv_used_in_pnl():
     """When instrument is injected, contract_size comes from it, not the fallback."""
     from trade_manager import TradeManager, ENTERED

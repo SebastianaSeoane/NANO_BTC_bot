@@ -323,3 +323,14 @@ def test_evaluate_logs_mark_price_to_diag_queue():
     diag_queue.put_nowait.assert_called_once()
     logged = diag_queue.put_nowait.call_args[0][0]
     assert logged["mark_price"] == 100_000.0  # from _features() default
+
+
+def test_evaluate_logs_trend_ema_to_diag_queue():
+    """diag_queue records must include trend_ema (higher-timeframe trend
+    proxy) so acceptance/outcome analysis can later test whether trend
+    alignment predicts trade outcome — logging-only, no decision uses it yet."""
+    engine = SignalEngine(_make_config())
+    diag_queue = MagicMock()
+    engine.evaluate(_router(trend_ema=99_500.0), open_position=None, diag_queue=diag_queue)
+    logged = diag_queue.put_nowait.call_args[0][0]
+    assert logged["trend_ema"] == 99_500.0

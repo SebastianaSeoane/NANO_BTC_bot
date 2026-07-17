@@ -217,7 +217,7 @@ class TradeManager:
         pos.cumulative_realized_pnl += tp1_pnl
 
         # Pull signal context
-        entry_score = bw_pct = vol_pct = ofi = risk_dollars = 0.0
+        entry_score = bw_pct = vol_pct = ofi = risk_dollars = trend_ema = 0.0
         regime_label = strategy_id = ""
         if pos.entry_signal is not None:
             sig          = pos.entry_signal.signal
@@ -226,6 +226,7 @@ class TradeManager:
             bw_pct       = sig.features.bandwidth_percentile
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
+            trend_ema    = sig.features.trend_ema
             risk_dollars = pos.entry_signal.risk_dollars
             strategy_id  = sig.strategy_id
         actual_risk = self._actual_risk(pos)
@@ -240,6 +241,7 @@ class TradeManager:
             bandwidth_pct=bw_pct, volume_pct=vol_pct, ofi=ofi,
             risk_dollars=risk_dollars, r_multiple=r_multiple, exit_reason="TP1",
             strategy_id=strategy_id, fees=tp1_fees, position_id=pos.position_id,
+            trend_ema=trend_ema,
         )
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(tp1_stats)
@@ -297,7 +299,7 @@ class TradeManager:
         tp2_pnl  = pnl_per * tp2_ct * self._cv - tp2_fees
         pos.cumulative_realized_pnl += tp2_pnl
 
-        entry_score = bw_pct = vol_pct = ofi = risk_dollars = 0.0
+        entry_score = bw_pct = vol_pct = ofi = risk_dollars = trend_ema = 0.0
         regime_label = strategy_id = ""
         if pos.entry_signal is not None:
             sig          = pos.entry_signal.signal
@@ -306,6 +308,7 @@ class TradeManager:
             bw_pct       = sig.features.bandwidth_percentile
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
+            trend_ema    = sig.features.trend_ema
             risk_dollars = pos.entry_signal.risk_dollars
             strategy_id  = sig.strategy_id
         actual_risk = self._actual_risk(pos)
@@ -320,6 +323,7 @@ class TradeManager:
             bandwidth_pct=bw_pct, volume_pct=vol_pct, ofi=ofi,
             risk_dollars=risk_dollars, r_multiple=r_multiple, exit_reason="TP2",
             strategy_id=strategy_id, fees=tp2_fees, position_id=pos.position_id,
+            trend_ema=trend_ema,
         )
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(tp2_stats)
@@ -576,7 +580,7 @@ class TradeManager:
             slippage_bps = (abs(exit_price - expected) / expected * 10_000
                             if expected else 0.0)
 
-        entry_score = bw_pct = vol_pct = ofi = risk_dollars = 0.0
+        entry_score = bw_pct = vol_pct = ofi = risk_dollars = trend_ema = 0.0
         regime_label = strategy_id = ""
         if pos.entry_signal is not None:
             sig          = pos.entry_signal.signal
@@ -585,6 +589,7 @@ class TradeManager:
             bw_pct       = sig.features.bandwidth_percentile
             vol_pct      = sig.features.volume_percentile
             ofi          = sig.features.weighted_ofi
+            trend_ema    = sig.features.trend_ema
             risk_dollars = pos.entry_signal.risk_dollars
             strategy_id  = sig.strategy_id
         actual_risk = self._actual_risk(pos)
@@ -652,6 +657,7 @@ class TradeManager:
             be_trigger_r=be_trig_r, be_trigger_ofi=be_trig_ofi,
             be_trigger_aggression_pct=be_trig_agg, be_trigger_volume_pct=be_trig_vol,
             ofi_at_exit=ofi_exit, aggression_at_exit=agg_exit, volume_pct_at_exit=vol_exit,
+            trend_ema=trend_ema,
         )
 
         self.open_position        = None

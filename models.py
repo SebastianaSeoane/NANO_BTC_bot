@@ -87,6 +87,9 @@ class FeatureSnapshot:
     equity: float
     vwap: float
     poc_price: float
+    # Higher-timeframe trend proxy: slow EMA (80 bars x 3min = 4h) on candles_3m.
+    # Logging-only signal — not yet used to gate any entry/exit decision.
+    trend_ema: float = 0.0
 
 
 @dataclass
@@ -247,6 +250,9 @@ class TradeStats:
     # 0 = ungrouped (legacy rows written before this field existed, or a
     # standalone single-leg close) — each such row counts as its own trade.
     position_id: int = 0
+    # Higher-timeframe trend EMA at entry (logging-only, see FeatureSnapshot.trend_ema).
+    # Alignment can be derived post-hoc as (entry > trend_ema) == (direction == "long").
+    trend_ema: float = 0.0
 
 
 @dataclass

@@ -118,6 +118,79 @@ def test_feature_engine_class_exists():
     assert fe is not None
 
 
+# ── Trend EMA (higher-timeframe trend proxy) ───────────────────────────────────
+
+def _rising_snapshot(n_candles: int, start_price: float = 100_000.0, step: float = 10.0) -> MarketSnapshot:
+    """Build a snapshot whose candles_3m form a clean, steady uptrend."""
+    candles: deque = deque(maxlen=500)
+    for i in range(n_candles):
+        price = start_price + i * step
+        candles.append(Candle(ts=i * 180, open=price, high=price + 5,
+                               low=price - 5, close=price, volume=1.0))
+    trades: deque = deque(maxlen=500)
+    bids = [(price - i * 10, 2.0) for i in range(20)]
+    asks = [(price + 10 + i * 10, 2.0) for i in range(20)]
+    return MarketSnapshot(
+        timestamp=1_000_000.0, received_at=1.0,
+        best_bid=price, best_ask=price + 10, mid_price=price + 5, mark_price=price + 5,
+        index_price=price, funding_rate=0.0, next_funding_ts=9_999_999,
+        open_interest=5_000_000.0, open_interest_change=0.0,
+        bids=bids, asks=asks, last_trades=trades, candles_3m=candles,
+        equity=500.0, margin_used=50.0, unrealized_pnl=0.0, realized_pnl_today=0.0,
+        is_stale=False,
+    )
+
+
+def test_trend_ema_present_and_positive():
+    snap = _rising_snapshot(n_candles=25)
+    fs = FeatureStore()
+    f = fs.compute(snap)
+    assert f is not None
+    assert f.trend_ema > 0
+
+
+def test_trend_ema_seeds_within_recent_price_range():
+    """First compute (no prior state) should seed near the available closes,
+    not at zero or an arbitrary default."""
+    snap = _rising_snapshot(n_candles=25, start_price=100_000.0, step=10.0)
+    fs = FeatureStore()
+    f = fs.compute(snap)
+    assert f is not None
+    closes = [c.close for c in snap.candles_3m]
+    assert min(closes) <= f.trend_ema <= max(closes)
+
+
+def test_trend_ema_lags_below_price_in_sustained_uptrend():
+    """A slow EMA must sit below the current close during a steady uptrend
+    (it's a lagging smoother) — this is what makes it usable as a trend filter:
+    price > trend_ema signals an established uptrend."""
+    fs = FeatureStore()
+    snap = _rising_snapshot(n_candles=25, start_price=100_000.0, step=50.0)
+    f = None
+    # Feed many additional rising bars so the EMA has time to develop lag.
+    candles = list(snap.candles_3m)
+    for i in range(25, 120):
+        price = 100_000.0 + i * 50.0
+        candles.append(Candle(ts=i * 180, open=price, high=price + 5,
+                               low=price - 5, close=price, volume=1.0))
+        snap.candles_3m = deque(candles, maxlen=500)
+        f = fs.compute(snap)
+    assert f is not None
+    assert f.trend_ema < candles[-1].close
+
+
+def test_trend_ema_updates_once_per_new_bar_not_per_tick():
+    """Repeated compute() calls within the SAME bar (unchanged last candle ts)
+    must not re-advance the EMA — matches the existing ATR/bandwidth/volume
+    once-per-bar update discipline."""
+    fs = FeatureStore()
+    snap = _rising_snapshot(n_candles=25)
+    f1 = fs.compute(snap)
+    f2 = fs.compute(snap)  # same snapshot, same last candle ts
+    assert f1 is not None and f2 is not None
+    assert f1.trend_ema == f2.trend_ema
+
+
 def test_vwap_computed():
     from feature_store import FeatureEngine
     from datetime import datetime, timezone
