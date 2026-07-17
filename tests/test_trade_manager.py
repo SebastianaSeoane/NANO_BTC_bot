@@ -1107,6 +1107,95 @@ def test_trend_continuation_entry_small_position_never_exceeds_total_contracts()
     assert pos.tp1_contracts >= 0 and pos.tp2_contracts >= 0 and pos.tp3_contracts >= 0
 
 
+def test_trend_continuation_entry_one_contract_never_produces_negative_tp3():
+    """Regression guard for the code-review bug: with pos.contracts == 1,
+    the old 35/35/30 correction path produced tp1_ct=1, tp2_ct=1, then
+    tp3_ct = 1 - 1 - 1 = -1. The fix routes contracts < 3 through a simple
+    2-way split (mirroring exit_manager.py's compute_scale total<3
+    fallback) instead of forcing three non-zero legs out of one contract."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=1, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                         risk_dollars=50.0, notional_usd=1_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=1, entry_price=100_000.0,
+                   stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 1
+    assert pos.tp3_contracts >= 0
+    assert pos.tp1_contracts >= 0 and pos.tp2_contracts >= 0
+
+
+def test_trend_continuation_entry_two_contracts_uses_clean_two_way_split():
+    """The old correction path also happened to produce a safe (1,1,0) split
+    for pos.contracts == 2. Confirm the new contracts<3 fallback branch
+    produces the same safe result via the cleaner, more direct path."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=2, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                         risk_dollars=50.0, notional_usd=2_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=2, entry_price=100_000.0,
+                   stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 2
+    assert pos.tp1_contracts >= 0 and pos.tp2_contracts >= 0 and pos.tp3_contracts >= 0
+    assert pos.tp1_contracts == 1
+    assert pos.tp2_contracts == 1
+    assert pos.tp3_contracts == 0
+
+
+def test_trend_continuation_entry_three_contracts_gets_genuine_three_way_split():
+    """pos.contracts == 3 is the smallest value that should still receive
+    a genuine 35/35/30-style 3-way split with all three legs non-zero,
+    confirming the contracts < 3 fallback boundary is drawn correctly."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=3, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                         risk_dollars=50.0, notional_usd=3_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=3, entry_price=100_000.0,
+                   stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 3
+    assert pos.tp1_contracts >= 1
+    assert pos.tp2_contracts >= 1
+    assert pos.tp3_contracts >= 1
+
+
 def test_non_trend_continuation_entry_unaffected_by_new_override():
     """Regression guard: trend_scalp and the default momentum-score path
     must be completely unaffected by the new trend_continuation branch."""

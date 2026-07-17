@@ -132,19 +132,29 @@ class TradeManager:
         tp3_ct = 0
         if sized.signal.strategy_id == "trend_continuation":
             stop_distance = abs(pos.entry_price - sized.initial_stop)
-            tp1_ct = max(1, round(pos.contracts * 0.35))
-            tp2_ct = max(1, round(pos.contracts * 0.35))
-            if tp1_ct + tp2_ct >= pos.contracts:
-                # Edge case: too few contracts to fit tp1+tp2 at their
-                # rounded sizes AND still leave at least 1 for tp3.
-                # Mirrors exit_manager.py's compute_scale safety pattern.
-                tp1_ct = max(1, (pos.contracts - 1) // 2)
-                tp2_ct = max(1, pos.contracts - 1 - tp1_ct)
-            tp3_ct = pos.contracts - tp1_ct - tp2_ct   # always >= 0 by construction
-            runner_ct = 0
             pos.tp3 = (pos.entry_price + stop_distance * 2.0 if direction == "long"
                        else pos.entry_price - stop_distance * 2.0)
             pos.momentum_score_at_entry = 0.0
+            if pos.contracts < 3:
+                # Too few contracts for a genuine 3-way split -- mirrors
+                # exit_manager.py's compute_scale total<3 fallback exactly
+                # (including allowing tp1_ct to be legitimately 0, not
+                # force-floored to 1, for a 1-contract position).
+                half = pos.contracts // 2
+                tp1_ct = half
+                tp2_ct = max(1, pos.contracts - half)
+                tp3_ct = 0
+            else:
+                tp1_ct = max(1, round(pos.contracts * 0.35))
+                tp2_ct = max(1, round(pos.contracts * 0.35))
+                if tp1_ct + tp2_ct >= pos.contracts:
+                    # Edge case: too few contracts to fit tp1+tp2 at their
+                    # rounded sizes AND still leave at least 1 for tp3.
+                    # Mirrors exit_manager.py's compute_scale safety pattern.
+                    tp1_ct = max(1, (pos.contracts - 1) // 2)
+                    tp2_ct = max(1, pos.contracts - 1 - tp1_ct)
+                tp3_ct = pos.contracts - tp1_ct - tp2_ct
+            runner_ct = 0
         elif sized.signal.strategy_id == "trend_scalp":
             tp1_ct, tp2_ct, runner_ct = pos.contracts, 0, 0
             pos.momentum_score_at_entry = 0.0
