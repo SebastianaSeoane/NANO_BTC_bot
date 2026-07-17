@@ -946,6 +946,53 @@ def test_trend_scalp_tp1_fill_fully_closes_no_phantom_remainder():
     assert exit_kwargs["exit_reason"] == "TP1"
 
 
+def test_trend_scalp_stop_fill_closes_cleanly():
+    """The whole-branch review for the trend_scalp deploy flagged that every
+    fix so far only exercised the TP1-fill path -- the STOP path was never
+    explicitly tested for this strategy, even though trend_scalp positions
+    can obviously be stopped out before ever reaching TP1. This path is
+    shared, unmodified code (on_fill's stop-order branch -> _close_position
+    with no override), so this is a coverage gap, not a known bug -- confirm
+    it actually closes correctly: one PnL record, one ledger exit row,
+    exit_reason == "Stop", no lingering open position."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    ledger = MagicMock()
+    ledger.record_entry = MagicMock(return_value=54321)
+    tm.set_research_ledger(ledger)
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=70.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_scalp")
+    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
+                   stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+    assert pos.tp1_contracts == 10   # sanity: 100%-at-TP1 sizing still in effect
+
+    # Price moves against the position instead -- the stop order fills first.
+    asyncio.run(tm.on_fill(pos.stop_order_id, 98_000.0))
+
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+    pt.record_trade.assert_called_once()
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.contracts == 10
+    assert stats.exit_reason == "Stop"
+    ledger.record_exit.assert_called_once()
+    assert ledger.record_exit.call_args.kwargs["exit_reason"] == "Stop"
+
+
 def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
     """Regression guard: any OTHER strategy_id must be completely
     unaffected by the trend_scalp override -- still uses the existing
