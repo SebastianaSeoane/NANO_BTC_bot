@@ -242,22 +242,25 @@ def test_fee_adjusted_totals_are_lower_than_gross():
     exp_b_r = [r.simulated_r for r in exp_b_result]
     exp_b_r_fee_adj = [r.simulated_r - p.fee_r for r, p in zip(exp_b_result, positions)]
     assert sum(exp_b_r_fee_adj) < sum(exp_b_r)
-    assert abs(sum(exp_b_r_fee_adj) - (-12.9186)) < 0.01
+    # Updated 2026-07-17: _BE_OFFSET_PTS 22.8 -> 35.6 (round-trip fee calibration fix)
+    assert abs(sum(exp_b_r_fee_adj) - (-12.6856)) < 0.01
 
 
 def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
     """The whole point of this re-validation: does the previously-found
-    +1.046R improvement from tightening TP1 to 0.75x ATR survive once fees
-    are counted? It does, because the SAME fee_r is subtracted from both the
-    baseline and the experiment for each position — fees don't depend on
-    which R-level an exit clips at, only on contracts and roughly similar
-    price levels, so the relative comparison is fee-invariant. Note:
-    subtracting the SAME per-position fee_r from both baseline_r and
-    simulated_r makes the delta fee-invariant by simple algebra
-    (a - c) - (b - c) == a - b for any c — this holds for ANY dataset, not
-    just this one. What IS dataset-specific is whether the underlying
-    +1.046R improvement itself is real/robust (see the "THIN" verdict in
-    print_fee_comparison) — that part legitimately depends on this sample.
+    TP1@0.75x-ATR improvement survive once fees are counted? It does,
+    because the SAME fee_r is subtracted from both the baseline and the
+    experiment for each position — fees don't depend on which R-level an
+    exit clips at, only on contracts and roughly similar price levels, so
+    the relative comparison is fee-invariant. Note: subtracting the SAME
+    per-position fee_r from both baseline_r and simulated_r makes the delta
+    fee-invariant by simple algebra (a - c) - (b - c) == a - b for any c —
+    this holds for ANY dataset, not just this one. What IS dataset-specific
+    is whether the underlying improvement itself is real/robust (see the
+    "THIN" verdict in print_fee_comparison) — that part legitimately
+    depends on this sample. (Delta updated 2026-07-17 from +1.046R to
+    +1.279R after correcting _BE_OFFSET_PTS for the round-trip fee fix —
+    the fee-invariance property itself is unaffected.)
     """
     positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
     baseline_r = simulate_baseline(positions)
@@ -270,8 +273,8 @@ def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
     delta_gross = sum(exp_b_r) - sum(baseline_r)
     delta_fee_adj = sum(exp_b_r_fee_adj) - sum(baseline_r_fee_adj)
 
-    assert abs(delta_gross - 1.046) < 0.01
-    assert abs(delta_fee_adj - 1.046) < 0.01
+    assert abs(delta_gross - 1.279) < 0.01
+    assert abs(delta_fee_adj - 1.279) < 0.01
     assert delta_fee_adj > 0, (
         "VERDICT: if this fails, the TP1-at-0.75x-ATR improvement does NOT "
         "hold after fees — do not deploy the tp1_atr_mult change in "

@@ -43,14 +43,16 @@ For simulated TP1 hits, position is split:
   - TP1 portion (TP1_PCT = 20%) closed at new TP1 price
   - Runner portion (80%) closed based on assumed path:
     * If original exit was BE_STOP (price reversed from MFE to ~entry):
-      runner exits at the BE stop level (be_exit_r ≈ 22.8/stop_dist)
+      runner exits at the BE stop level (be_exit_r ≈ 35.6/stop_dist)
     * If original exit was FULL_STOP (price continued to full loss):
       runner hits trailing stop at: trail_stop_r = new_tp1_atr_mult/stop_mult - trail_mult/stop_mult
 
-BE exit level for 40-contract BIT positions:
-  BE stop is placed at entry ± (fee_pct × entry + offset_ticks × tick_size)
-  ≈ entry ± (0.0002 × 64000 + 2.0 × 5.0) = entry ± 22.8 pts
-  be_exit_r ≈ 22.8 / stop_dist
+BE exit level for 40-contract BIT positions (updated 2026-07-17: exit_manager.
+breakeven_stop() now charges fee_pct on BOTH legs of the round trip, not one —
+see the breakeven fee-calibration fix):
+  BE stop is placed at entry ± (2 × fee_pct × entry + offset_ticks × tick_size)
+  ≈ entry ± (2 × 0.0002 × 64000 + 2.0 × 5.0) = entry ± 35.6 pts
+  be_exit_r ≈ 35.6 / stop_dist
 
 ASSUMPTIONS (document honestly, don't pretend these are exact)
   1. Price path between known MFE and exit is linear/monotone
@@ -80,7 +82,8 @@ _TP1_PCT        = 0.20    # fraction of position closed at TP1
 _RUNNER_PCT     = 1.0 - _TP1_PCT
 _TP1_ATR_MULT   = 1.5     # current (baseline) TP1 target multiplier
 _TP2_ATR_MULT   = 3.0     # current TP2 target multiplier
-_BE_OFFSET_PTS  = 22.8    # breakeven stop offset from entry (fee + 2-tick buffer)
+_BE_OFFSET_PTS  = 35.6    # breakeven stop offset from entry (2x fee + 2-tick buffer;
+                          # updated 2026-07-17 for the round-trip fee calibration fix)
 
 # Per-regime parameters
 _REGIME_PARAMS = {
