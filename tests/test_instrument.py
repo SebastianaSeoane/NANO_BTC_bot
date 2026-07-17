@@ -54,8 +54,10 @@ def test_bit_has_expiry():
 
 
 def test_bit_fee_taker_pct():
-    # Coinbase Derivatives BIT taker fee: 0.02%
-    assert abs(BIT_INSTRUMENT.fee_taker_pct - 0.0002) < 1e-9
+    # Observed on the live Coinbase order form 2026-07-17: ~$3.92 fee on
+    # $3,210.75 notional (5 contracts @ ~$64,215) = 0.122%, identical for
+    # both Market and Post-only Limit orders.
+    assert abs(BIT_INSTRUMENT.fee_taker_pct - 0.00122) < 1e-9
 
 
 def test_instrument_is_frozen():

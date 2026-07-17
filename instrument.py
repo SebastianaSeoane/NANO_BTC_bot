@@ -21,7 +21,7 @@ class Instrument:
     base_asset:       str    # "BTC"
     has_funding:      bool   # False for dated futures; True for perpetuals
     has_expiry:       bool   # True for dated futures; False for perpetuals
-    fee_taker_pct:    float  # Taker fee as a fraction (0.0002 = 0.02%)
+    fee_taker_pct:    float  # Fee as a fraction (0.00122 = 0.122%)
 
 
 # ── Coinbase Nano Bitcoin Futures (BIT) ───────────────────────────────────────
@@ -42,5 +42,11 @@ BIT_INSTRUMENT = Instrument(
     base_asset     = "BTC",
     has_funding    = False,  # dated contract — no perpetual funding
     has_expiry     = True,   # expires last Friday of each month
-    fee_taker_pct  = 0.0002, # 0.02% taker fee (matches existing _FEE_BUFFER_PCT)
+    # 0.122% (~$3.92 fee on $3,210.75 notional, 5 contracts @ ~$64,215) --
+    # observed directly on the live Coinbase order form 2026-07-17, both
+    # Market and Post-only Limit tabs showed the identical fee, i.e. this
+    # account/product has no maker/taker fee differentiation. Previous
+    # value (0.0002 / 0.02%) was 6.1x too low and never verified against
+    # a real order form.
+    fee_taker_pct  = 0.00122,
 )

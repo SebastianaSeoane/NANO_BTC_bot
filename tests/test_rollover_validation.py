@@ -209,8 +209,8 @@ def test_rollover_books_pnl_via_trade_manager():
     stats = recorded[0]
     assert stats.exit_reason == "Rollover"
     # gross = (62500 - 62000) × 5 contracts × 0.01 BTC = $25.00
-    # fees  = (62000 + 62500) × 5 × 0.01 × 0.0002 = $1.245
-    assert stats.pnl == pytest.approx(23.755)
+    # fees  = (62000 + 62500) × 5 × 0.01 × 0.00122 = $7.5945
+    assert stats.pnl == pytest.approx(17.4055)
 
 
 def test_rollover_without_trade_manager_still_clears_position():

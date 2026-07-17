@@ -416,8 +416,8 @@ def test_instrument_cv_used_in_pnl():
     exec_eng.open_position = pos
     asyncio.run(tm.on_fill("stop-id", 99_700.0))
     stats = pt.record_trade.call_args[0][0]
-    # gross = (99700 - 100000) * 2 * 0.01 = -6.0; fees = 0.7988 (see stop-fill test)
-    assert abs(stats.pnl - (-6.7988)) < 1e-9
+    # gross = (99700 - 100000) * 2 * 0.01 = -6.0; fees = 4.87268 (see stop-fill test)
+    assert abs(stats.pnl - (-10.87268)) < 1e-9
 
 
 def test_instrument_large_cv_changes_pnl():
