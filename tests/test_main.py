@@ -475,3 +475,60 @@ def test_save_balance_appends_when_line_missing(tmp_path, monkeypatch):
     content = env.read_text()
     assert "PAPER_BALANCE=500.25" in content
     assert "MAX_LEVERAGE=3.0" in content
+
+
+# ── _trend_ema_progress (dashboard progress counter) ──────────────────────────
+
+def _ema_trade(ts: float, direction: str, entry: float, trend_ema: float, pnl: float):
+    from models import TradeStats
+    return TradeStats(
+        direction=direction, entry=entry, exit=entry, contracts=5,
+        pnl=pnl, slippage_bps=0.0, duration_s=60.0,
+        fsm_exit_state=0, ts=ts, exit_reason="Stop",
+        trend_ema=trend_ema,
+    )
+
+
+def test_trend_ema_progress_excludes_legs_before_deploy():
+    m = _import_main()
+    old = _ema_trade(ts=m._TREND_EMA_DEPLOY_TS - 1000, direction="long",
+                      entry=100.0, trend_ema=90.0, pnl=10.0)
+    result = m._trend_ema_progress([old])
+    assert result["new_trade_legs"] == 0
+
+
+def test_trend_ema_progress_excludes_legs_with_zero_trend_ema():
+    """trend_ema == 0.0 means the field predates the deploy (default), even if
+    ts happens to be after the cutoff (e.g. a backfilled/replayed record)."""
+    m = _import_main()
+    t = _ema_trade(ts=m._TREND_EMA_DEPLOY_TS + 1000, direction="long",
+                    entry=100.0, trend_ema=0.0, pnl=10.0)
+    result = m._trend_ema_progress([t])
+    assert result["new_trade_legs"] == 0
+
+
+def test_trend_ema_progress_splits_aligned_vs_not():
+    m = _import_main()
+    after = m._TREND_EMA_DEPLOY_TS + 1000
+    trades = [
+        # long, entry above trend_ema -> aligned, win
+        _ema_trade(ts=after, direction="long", entry=105.0, trend_ema=100.0, pnl=+20.0),
+        # long, entry below trend_ema -> not aligned, loss
+        _ema_trade(ts=after, direction="long", entry=95.0, trend_ema=100.0, pnl=-10.0),
+        # short, entry below trend_ema -> aligned, loss
+        _ema_trade(ts=after, direction="short", entry=95.0, trend_ema=100.0, pnl=-5.0),
+    ]
+    result = m._trend_ema_progress(trades)
+    assert result["new_trade_legs"] == 3
+    assert result["threshold"] == 15
+    assert result["aligned"]["n"] == 2
+    assert result["aligned"]["total_pnl"] == pytest.approx(15.0)
+    assert result["not_aligned"]["n"] == 1
+    assert result["not_aligned"]["win_rate"] == 0.0
+
+
+def test_trend_ema_progress_empty_bucket_has_none_win_rate():
+    m = _import_main()
+    result = m._trend_ema_progress([])
+    assert result["aligned"]["win_rate"] is None
+    assert result["not_aligned"]["win_rate"] is None

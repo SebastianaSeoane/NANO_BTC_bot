@@ -277,6 +277,15 @@ _HTML = """<!DOCTYPE html>
       <div style="font-size:9px;color:#8b949e;text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px">Closed Trades</div>
       <div id="perfDetail" class="shadow-stats"></div>
     </div>
+    <div id="trendEmaBox" style="display:none;margin-top:6px">
+      <div style="font-size:9px;color:#8b949e;text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px">
+        Trend-EMA Validation Progress <span style="text-transform:none;letter-spacing:0">(logging-only hypothesis, not yet gating entries)</span>
+      </div>
+      <div id="trendEmaProgressBar" style="background:#0d1117;border:1px solid #21262d;border-radius:4px;height:6px;overflow:hidden;margin-bottom:6px">
+        <div id="trendEmaProgressFill" style="background:#58a6ff;height:100%;width:0%"></div>
+      </div>
+      <div id="trendEmaDetail" class="shadow-stats"></div>
+    </div>
   </div>
   <div class="box">
     <h2>Shadow P&amp;L Curve (USDC)</h2>
@@ -675,6 +684,26 @@ async function refresh() {
     `;
   } else {
     perfBox.style.display = 'none';
+  }
+
+  // Trend-EMA validation progress
+  const tep = d.trend_ema_progress;
+  const trendEmaBox = document.getElementById('trendEmaBox');
+  if (tep && tep.new_trade_legs > 0) {
+    trendEmaBox.style.display = 'block';
+    const pct = Math.min(100, (tep.new_trade_legs / tep.threshold) * 100);
+    document.getElementById('trendEmaProgressFill').style.width = pct.toFixed(0) + '%';
+    const wr = v => v == null ? '—' : v.toFixed(1) + '%';
+    const pnlFmt2 = v => (v >= 0 ? '+' : '') + v.toFixed(2);
+    document.getElementById('trendEmaDetail').innerHTML = `
+      <div class="shadow-stat"><div class="sv">${tep.new_trade_legs} / ${tep.threshold}</div><div class="sl">Legs Collected</div></div>
+      <div class="shadow-stat"><div class="sv">${tep.aligned.n}</div><div class="sl">Trend-Aligned</div></div>
+      <div class="shadow-stat"><div class="sv ${(tep.aligned.win_rate??0)>=50?'pos':'neg'}">${wr(tep.aligned.win_rate)}</div><div class="sl">Aligned Win%</div></div>
+      <div class="shadow-stat"><div class="sv">${tep.not_aligned.n}</div><div class="sl">Not Aligned</div></div>
+      <div class="shadow-stat"><div class="sv ${(tep.not_aligned.win_rate??0)>=50?'pos':'neg'}">${wr(tep.not_aligned.win_rate)}</div><div class="sl">Not-Aligned Win%</div></div>
+    `;
+  } else {
+    trendEmaBox.style.display = 'none';
   }
 
   // Strategy performance sidebar

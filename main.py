@@ -124,6 +124,39 @@ def _build_position_data(pos: "Position", mark: float, instrument: object) -> di
     }
 
 
+def _trend_ema_progress(trades: list) -> dict:
+    """Live progress counter for the trend_ema hypothesis (see _TREND_EMA_DEPLOY_TS).
+
+    Per-LEG, not per-position — a lightweight running indicator for the
+    dashboard, not the rigorous grouped analysis used for the real backtest
+    report. Legs with trend_ema == 0.0 predate the field and are excluded
+    rather than miscounted as "not aligned".
+    """
+    new = [t for t in trades if t.ts > _TREND_EMA_DEPLOY_TS and t.trend_ema != 0.0]
+    aligned: list = []
+    not_aligned: list = []
+    for t in new:
+        is_aligned = (t.entry > t.trend_ema) if t.direction == "long" else (t.entry < t.trend_ema)
+        (aligned if is_aligned else not_aligned).append(t)
+
+    def _bucket(legs: list) -> dict:
+        if not legs:
+            return {"n": 0, "win_rate": None, "total_pnl": 0.0}
+        wins = sum(1 for t in legs if t.pnl > 0)
+        return {
+            "n":         len(legs),
+            "win_rate":  round(wins / len(legs) * 100, 1),
+            "total_pnl": round(sum(t.pnl for t in legs), 2),
+        }
+
+    return {
+        "new_trade_legs": len(new),
+        "threshold":       15,
+        "aligned":         _bucket(aligned),
+        "not_aligned":     _bucket(not_aligned),
+    }
+
+
 CHANNELS = [
     "heartbeats",
     "level2",
@@ -135,6 +168,11 @@ CHANNELS = [
 
 STRATEGY_VERSION = "1.0"
 _GATEWAY_CONNECT_TIMEOUT_S = 30.0
+
+# trend_ema logging went live 2026-07-17 07:26:56 local — trades before this
+# have trend_ema=0.0 (field didn't exist yet), so they're excluded from the
+# trend-alignment progress counter rather than miscounted as "unaligned".
+_TREND_EMA_DEPLOY_TS = 1784287616.0
 
 
 def _config_hash(config) -> str:
@@ -623,6 +661,7 @@ async def main() -> None:
                     "basis":     round(basis_monitor.last_basis, 2) if basis_monitor.last_basis is not None else None,
                     "basis_pct": round(basis_monitor.last_basis_pct, 4) if basis_monitor.last_basis_pct is not None else None,
                 }
+                stats["trend_ema_progress"] = _trend_ema_progress(performance_tracker.trades)
                 stats["trades"] = [
                     {
                         "ts":                t.ts,
@@ -643,6 +682,7 @@ async def main() -> None:
                         "mfe_r":             t.mfe_r,
                         "distance_to_tp1":   t.distance_to_tp1,
                         "be_trigger_ofi":    t.be_trigger_ofi,
+                        "trend_ema":         round(t.trend_ema, 2),
                     }
                     for t in performance_tracker.trades[-50:]
                 ][::-1]   # newest first
