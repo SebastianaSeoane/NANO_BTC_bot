@@ -310,3 +310,16 @@ def test_trend_continuation_tp1_mult_is_0_75():
         assert result.tp1_atr_mult == 0.75, (
             f"Expected tp1_atr_mult=0.75, got {result.tp1_atr_mult}"
         )
+
+
+def test_evaluate_logs_mark_price_to_diag_queue():
+    """diag_queue records must include mark_price so a future backtester
+    phase can reconstruct what price was doing when a bar was evaluated —
+    needed to eventually simulate outcomes for rejected bars, which today's
+    diagnostics.jsonl cannot do (no price is currently logged)."""
+    engine = SignalEngine(_make_config())
+    diag_queue = MagicMock()
+    engine.evaluate(_router(), open_position=None, diag_queue=diag_queue)
+    diag_queue.put_nowait.assert_called_once()
+    logged = diag_queue.put_nowait.call_args[0][0]
+    assert logged["mark_price"] == 100_000.0  # from _features() default

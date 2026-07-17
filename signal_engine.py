@@ -69,6 +69,7 @@ class SignalEngine:
             "atr":                 f.atr_14,
             "atr_pct":             f.atr_percentile,
             "delta_vol":           f.delta_vol,
+            "mark_price":          f.mark_price,
             "candidates":          [r.strategy_id for r in result.candidates],
             "selected_strategy":   sel.strategy_id if sel else None,
         }
