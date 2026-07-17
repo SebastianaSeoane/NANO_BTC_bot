@@ -16,18 +16,41 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from trend_continuation import (
+    _MIN_BANDWIDTH_PCT, _MIN_ATR_PCT, _MIN_VOLUME_PCT, _MIN_AGGRESSION,
+)
+
+DEFAULT_THRESHOLDS: dict[str, float] = {
+    "min_bandwidth_pct": _MIN_BANDWIDTH_PCT,
+    "min_atr_pct":       _MIN_ATR_PCT,
+    "min_volume_pct":    _MIN_VOLUME_PCT,
+    "min_aggression":    _MIN_AGGRESSION,
+}
+
 
 def _would_compression_fire(rec: dict) -> bool:
     """Compression Breakout fires when bandwidth_percentile < 10 (squeeze gate)."""
     return rec.get("bandwidth_pct", 0) < 10.0
 
 
-def _would_trend_fire(rec: dict) -> bool:
+def _would_trend_fire(rec: dict, thresholds: dict | None = None) -> bool:
     """Trend Continuation fires on expansion with strong directional flow.
 
     Uses available diagnostics fields; atr_percentile approximated from
     bandwidth_pct expansion correlation when missing from log.
+
+    thresholds optionally overrides one or more of DEFAULT_THRESHOLDS's
+    keys (used by sweep_threshold() to test candidate values). Defaults to
+    the real production values imported from trend_continuation.py, so
+    this can never silently drift out of sync with the live strategy.
+
+    NOTE: this does not model trend_continuation's confidence-score
+    threshold (_SCORE_THRESHOLD) at all — it never has. Computing that
+    score requires vwap, which is not in the diagnostics log. Only the
+    four gate checks below are modeled.
     """
+    t = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
+
     bw_pct   = rec.get("bandwidth_pct", 0)
     vol_pct  = rec.get("volume_pct", 0)
     ofi      = rec.get("ofi", 0)
@@ -37,18 +60,18 @@ def _would_trend_fire(rec: dict) -> bool:
     # atr_pct logged in new format; approximate from bw_pct for old logs
     atr_pct = rec.get("atr_pct", 50.0 if bw_pct > 50 else 20.0)
 
-    if bw_pct < 50.0:
+    if bw_pct < t["min_bandwidth_pct"]:
         return False
-    if atr_pct < 35.0:
+    if atr_pct < t["min_atr_pct"]:
         return False
-    if vol_pct < 50.0:
+    if vol_pct < t["min_volume_pct"]:
         return False
 
     # delta_vol sign: approximate from aggressive_buy_pct when delta_vol absent
     delta_vol = rec.get("delta_vol", (agg_buy - 0.5) * 200)
 
-    long_ok  = (ofi > 0 and delta_vol > 0 and agg_buy  > 0.60)
-    short_ok = (ofi < 0 and delta_vol < 0 and agg_sell > 0.60)
+    long_ok  = (ofi > 0 and delta_vol > 0 and agg_buy  > t["min_aggression"])
+    short_ok = (ofi < 0 and delta_vol < 0 and agg_sell > t["min_aggression"])
     return long_ok or short_ok
 
 
