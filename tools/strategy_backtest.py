@@ -75,6 +75,48 @@ def _would_trend_fire(rec: dict, thresholds: dict | None = None) -> bool:
     return long_ok or short_ok
 
 
+def sweep_threshold(
+    param_name: str,
+    candidate_values: list[float],
+    records: list[dict],
+) -> dict[float, dict]:
+    """For one trend_continuation threshold, hold every other threshold at
+    its production default and recompute acceptance across all eligible
+    records at each candidate value.
+
+    param_name must be one of DEFAULT_THRESHOLDS's keys. Ineligible records
+    (stale_data/open_position/cooldown stages) are excluded, matching the
+    same filter analyse() already uses for its default report -- this is
+    intentionally NOT extended to also exclude post_stop_cooldown, even
+    though that stage exists in the log; changing the existing filter is
+    out of scope here.
+
+    Returns {candidate_value: {"accepted": int, "total_eligible": int, "rate_pct": float}}.
+    """
+    if param_name not in DEFAULT_THRESHOLDS:
+        raise ValueError(
+            f"Unknown sweep parameter {param_name!r}. Must be one of: "
+            f"{sorted(DEFAULT_THRESHOLDS)}"
+        )
+
+    eligible = [
+        r for r in records
+        if r.get("stage") not in ("stale_data", "open_position", "cooldown")
+    ]
+    total = len(eligible)
+
+    results: dict[float, dict] = {}
+    for value in candidate_values:
+        thresholds = {**DEFAULT_THRESHOLDS, param_name: value}
+        accepted = sum(1 for r in eligible if _would_trend_fire(r, thresholds))
+        results[value] = {
+            "accepted": accepted,
+            "total_eligible": total,
+            "rate_pct": round(accepted / total * 100, 3) if total else 0.0,
+        }
+    return results
+
+
 def analyse(path: str) -> None:
     p = Path(path)
     if not p.exists():

@@ -72,3 +72,53 @@ def test_would_trend_fire_override_only_affects_named_parameter():
     assert _would_trend_fire(rec, {"min_bandwidth_pct": 10.0}) is False
     # Loosening atr_pct directly does help
     assert _would_trend_fire(rec, {"min_atr_pct": 15.0}) is True
+
+
+from strategy_backtest import sweep_threshold
+
+
+def _records_for_sweep() -> list[dict]:
+    """5 hand-built records: 2 ineligible, 1 passes at default, 2 need a
+    looser bandwidth threshold to pass. Expected counts are computed by
+    hand below, not just asserted directionally."""
+    return [
+        {"stage": "stale_data", "bandwidth_pct": 90.0, "atr_pct": 90.0,
+         "volume_pct": 90.0, "ofi": 100.0, "delta_vol": 50.0, "aggressive_buy_pct": 0.9},
+        {"stage": "cooldown", "bandwidth_pct": 90.0, "atr_pct": 90.0,
+         "volume_pct": 90.0, "ofi": 100.0, "delta_vol": 50.0, "aggressive_buy_pct": 0.9},
+        _rec(bandwidth_pct=60.0),  # passes at default (50.0) and at 40.0
+        _rec(bandwidth_pct=45.0),  # fails at default (50.0), passes at 40.0
+        _rec(bandwidth_pct=42.0),  # fails at default (50.0), passes at 40.0
+    ]
+
+
+def test_sweep_threshold_rejects_unknown_param():
+    import pytest
+    with pytest.raises(ValueError, match="min_bandwidth_pct"):
+        sweep_threshold("not_a_real_param", [10.0], _records_for_sweep())
+
+
+def test_sweep_threshold_excludes_ineligible_stages():
+    """The 2 stale_data/cooldown records must never count toward total_eligible."""
+    result = sweep_threshold("min_bandwidth_pct", [50.0], _records_for_sweep())
+    assert result[50.0]["total_eligible"] == 3
+
+
+def test_sweep_threshold_counts_match_hand_computed_values():
+    result = sweep_threshold("min_bandwidth_pct", [50.0, 40.0], _records_for_sweep())
+    # At the default (50.0): only the bandwidth_pct=60.0 record passes
+    assert result[50.0]["accepted"] == 1
+    assert result[50.0]["total_eligible"] == 3
+    assert result[50.0]["rate_pct"] == round(1 / 3 * 100, 3)
+    # At 40.0: all three eligible records pass (60.0, 45.0, 42.0 all >= 40.0)
+    assert result[40.0]["accepted"] == 3
+    assert result[40.0]["total_eligible"] == 3
+    assert result[40.0]["rate_pct"] == 100.0
+
+
+def test_sweep_threshold_does_not_mutate_default_thresholds():
+    """Sweeping one parameter must never leak into DEFAULT_THRESHOLDS itself
+    (a shared mutable dict bug would silently corrupt every later call)."""
+    before = dict(DEFAULT_THRESHOLDS)
+    sweep_threshold("min_bandwidth_pct", [999.0], _records_for_sweep())
+    assert DEFAULT_THRESHOLDS == before
