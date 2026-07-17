@@ -89,8 +89,13 @@ class ExecutionEngine:
                     should_fill = trade.price <= order.price if is_stop else trade.price >= order.price
                 if should_fill:
                     order.status = "filled"
-                    order.fill_price = order.price
-                    filled.append((order_id, order.price))
+                    # A stop can't guarantee execution at its trigger price during
+                    # a fast move -- fill at the actual print, which may be past
+                    # (worse than) the stop level. A resting TP/entry limit fills
+                    # at its own price: it was already sitting in the book there.
+                    fill_price = trade.price if is_stop else order.price
+                    order.fill_price = fill_price
+                    filled.append((order_id, fill_price))
                     break
         return filled
 

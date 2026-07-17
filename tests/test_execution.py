@@ -100,6 +100,56 @@ def test_stop_loss_long_does_not_fill_when_price_below_stop():
     assert not filled
 
 
+def test_stop_loss_long_fills_at_gapped_trade_price_not_stop_price():
+    """A long position's stop (order.direction='short') must fill at the
+    actual trade print when the market has already gapped through the stop
+    level, not at the nominal stop price -- a real stop-loss can't guarantee
+    execution at its trigger price during a fast move."""
+    eng = ExecutionEngine(_config(), asyncio.Queue())
+    oid = asyncio.run(eng.place_limit("short", 99700.0, 1, reduce_only=True, post_only=False))
+    # Price gapped down through the stop -- trade prints well below 99700.
+    trades = [Trade(price=99400.0, size=0.1, direction="sell", ts=1)]
+    filled = eng.check_fills(trades)
+    assert (oid, 99400.0) in filled
+    assert eng.paper_orders[oid].fill_price == 99400.0
+
+
+def test_stop_loss_short_fills_at_gapped_trade_price_not_stop_price():
+    """A short position's stop (order.direction='long') must fill at the
+    actual trade print when the market has already gapped through the stop
+    level (upward), not at the nominal stop price."""
+    eng = ExecutionEngine(_config(), asyncio.Queue())
+    oid = asyncio.run(eng.place_limit("long", 100300.0, 1, reduce_only=True, post_only=False))
+    trades = [Trade(price=100600.0, size=0.1, direction="buy", ts=1)]
+    filled = eng.check_fills(trades)
+    assert (oid, 100600.0) in filled
+    assert eng.paper_orders[oid].fill_price == 100600.0
+
+
+def test_stop_loss_fills_at_exact_price_when_no_gap():
+    """No gap: the stop still fills at exactly the trade print, which here
+    equals the stop price -- behavior for the common non-gapped case is
+    unchanged."""
+    eng = ExecutionEngine(_config(), asyncio.Queue())
+    oid = asyncio.run(eng.place_limit("short", 99700.0, 1, reduce_only=True, post_only=False))
+    trades = [Trade(price=99700.0, size=0.1, direction="sell", ts=1)]
+    filled = eng.check_fills(trades)
+    assert (oid, 99700.0) in filled
+    assert eng.paper_orders[oid].fill_price == 99700.0
+
+
+def test_take_profit_limit_still_fills_at_limit_price_not_trade_price():
+    """A resting TP/entry limit order (not a stop) must keep filling at its
+    own limit price -- it was resting in the book at that price, so it is
+    not subject to the same gap/slippage risk as a stop-triggered order."""
+    eng = ExecutionEngine(_config(), asyncio.Queue())
+    oid = asyncio.run(eng.place_limit("short", 51000.0, 1, reduce_only=True, post_only=True))
+    trades = [Trade(price=51500.0, size=0.1, direction="buy", ts=1)]
+    filled = eng.check_fills(trades)
+    assert (oid, 51000.0) in filled
+    assert eng.paper_orders[oid].fill_price == 51000.0
+
+
 def test_cancel_all_cancels_open_orders():
     eng = ExecutionEngine(_config(), asyncio.Queue())
 
