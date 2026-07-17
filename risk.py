@@ -43,14 +43,42 @@ class RiskManager:
             return None
 
         # contract_value = BTC per contract (0.01 for nano contracts)
-        # risk = contracts × stop_distance × contract_value
-        # → contracts = risk / (stop_distance × contract_value)
+        #
+        # Sizing solves for TOTAL EXPECTED LOSS at the stop, not price movement
+        # alone: a stop hit costs price_loss (contracts × stop_distance × CV)
+        # PLUS the round-trip fee (contracts × 2 × mark_price × CV × fee_pct,
+        # entry leg + exit leg). Approximating exit price ≈ mark_price for
+        # this sizing step is standard — the actual fee at exit is
+        # recomputed exactly from real fill prices in trade_manager.
+        #
+        #   risk = contracts × CV × (stop_distance + 2 × mark_price × fee_pct)
+        #   → contracts = risk / [CV × (stop_distance + 2 × mark_price × fee_pct)]
+        #
+        # A tight stop relative to price no longer silently produces a
+        # position whose real cost (once fees land) exceeds the configured
+        # risk — the fee is priced into the position size up front instead
+        # of arriving as an uncosted surprise at close.
         contract_value = self._instrument.contract_size
-        raw_contracts  = math.floor(risk_dollars / (stop_distance * contract_value))
+        fee_taker_pct  = self._instrument.fee_taker_pct
+        cost_per_contract = contract_value * (stop_distance + 2 * mark_price * fee_taker_pct)
+        raw_contracts  = math.floor(risk_dollars / cost_per_contract) if cost_per_contract > 0 else 0
         notional_per_c = contract_value * mark_price          # USD value of one contract
         # Cap at leverage limit AND bake in the 20% margin buffer so the check below always passes
         max_contracts  = math.floor((equity * cfg.MAX_LEVERAGE) / (notional_per_c * 1.20))
-        contracts      = max(1, min(raw_contracts, max_contracts))
+
+        if raw_contracts < 1:
+            # Even 1 contract's fee-inclusive expected loss exceeds the risk
+            # budget. Floor-forcing to 1 here would silently let the real
+            # loss on a stop exceed the configured risk % — reject instead,
+            # so "risk budget" always means "maximum expected loss", not a
+            # best-effort approximation.
+            logger.info(
+                "Risk rejected: fee-inclusive cost per contract (%.4f) exceeds risk budget (%.4f)",
+                cost_per_contract, risk_dollars,
+            )
+            return None
+
+        contracts = max(1, min(raw_contracts, max_contracts))
 
         entry_price  = mark_price
         notional_usd = contracts * notional_per_c

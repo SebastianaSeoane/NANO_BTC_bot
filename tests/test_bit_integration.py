@@ -18,7 +18,7 @@ from risk import RiskEngine
 from models import FeatureSnapshot, Regime, ResearchResult, Signal, Position, SizedSignal
 
 
-def _feature(funding_rate: float = 0.0, equity: float = 500.0) -> FeatureSnapshot:
+def _feature(funding_rate: float = 0.0, equity: float = 700.0) -> FeatureSnapshot:
     return FeatureSnapshot(
         timestamp=1_000_000.0, raw_ofi=100.0, weighted_ofi=80.0, queue_imbalance=0.2,
         book_pressure=0.3, bid_ask_ratio=1.5, buyer_vol=300.0, seller_vol=100.0,
@@ -96,8 +96,8 @@ def test_risk_sizing_with_bit_instrument():
                          margin_available=600.0, supervisor=_supervisor())
     assert result is not None
     assert result.contracts >= 1
-    # risk_dollars = equity × 0.01 = 500 × 0.01 = 5.0
-    assert abs(result.risk_dollars - 5.0) < 1e-9
+    # risk_dollars = equity × 0.01 = 700 × 0.01 = 7.0
+    assert abs(result.risk_dollars - 7.0) < 1e-9
 
 
 # ── Funding filter is bypassed for BIT ──────────────────────────────────────
