@@ -117,6 +117,41 @@ def sweep_threshold(
     return results
 
 
+def _parse_sweep_values(raw: str) -> list[float]:
+    """Parse a comma-separated CLI argument like '30,35,40' into floats.
+    Raises ValueError with the offending token on any non-numeric entry."""
+    return [float(v.strip()) for v in raw.split(",")]
+
+
+def _load_records(path: str) -> list[dict]:
+    """Load and parse every valid JSON line from a diagnostics.jsonl-style file."""
+    records: list[dict] = []
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return records
+
+
+def print_sweep_report(param_name: str, results: dict[float, dict]) -> None:
+    print(f"\n── Threshold Sweep: {param_name}")
+    print(f"   Production default: {DEFAULT_THRESHOLDS[param_name]}")
+    print()
+    header = f"   {'Value':>10} {'Accepted':>10} {'Eligible':>10} {'Rate':>8}"
+    print(header)
+    print("   " + "─" * (len(header) - 3))
+    for value, stats in sorted(results.items()):
+        marker = " *" if value == DEFAULT_THRESHOLDS[param_name] else ""
+        print(f"   {value:>10} {stats['accepted']:>10,} {stats['total_eligible']:>10,} "
+              f"{stats['rate_pct']:>7.3f}%{marker}")
+    print("\n   (* = production default value)")
+
+
 def analyse(path: str) -> None:
     p = Path(path)
     if not p.exists():
@@ -189,5 +224,21 @@ def analyse(path: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--log", default="logs/diagnostics.jsonl")
+    parser.add_argument(
+        "--sweep", nargs=2, metavar=("PARAM", "VALUES"), default=None,
+        help=(
+            "Sweep one threshold across candidate values, e.g. "
+            "--sweep min_bandwidth_pct 30,35,40,45,50. PARAM must be one "
+            f"of: {sorted(DEFAULT_THRESHOLDS)}"
+        ),
+    )
     args = parser.parse_args()
-    analyse(args.log)
+
+    if args.sweep is None:
+        analyse(args.log)
+    else:
+        param_name, raw_values = args.sweep
+        candidate_values = _parse_sweep_values(raw_values)
+        records = _load_records(args.log)
+        results = sweep_threshold(param_name, candidate_values, records)
+        print_sweep_report(param_name, results)

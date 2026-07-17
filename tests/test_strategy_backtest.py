@@ -122,3 +122,15 @@ def test_sweep_threshold_does_not_mutate_default_thresholds():
     before = dict(DEFAULT_THRESHOLDS)
     sweep_threshold("min_bandwidth_pct", [999.0], _records_for_sweep())
     assert DEFAULT_THRESHOLDS == before
+
+
+def test_parse_sweep_values_parses_comma_separated_floats():
+    from strategy_backtest import _parse_sweep_values
+    assert _parse_sweep_values("30,35,40,45,50") == [30.0, 35.0, 40.0, 45.0, 50.0]
+
+
+def test_parse_sweep_values_rejects_non_numeric():
+    import pytest
+    from strategy_backtest import _parse_sweep_values
+    with pytest.raises(ValueError):
+        _parse_sweep_values("30,abc,50")
