@@ -297,18 +297,21 @@ def test_trend_continuation_high_score_accepted():
     assert high_score_seen, "Expected at least one high-confidence (>87) signal to be accepted"
 
 
-def test_trend_continuation_tp1_mult_is_0_75():
-    """TP1 multiplier must be 0.75 (changed from 1.0) — re-validated via
-    exit_sim with fee-awareness and corrected position grouping (2026-07-16):
-    still +1.046R vs baseline, unchanged by fees."""
+def test_trend_continuation_tp1_tp2_are_fixed_rr():
+    """Fixed 2:1 R:R restructure (2026-07-17): TP1=1.0R, TP2=1.5R.
+    Previous TP1 (0.75R) required ~57.1% win rate to break even against
+    this strategy's actual ~46% win rate."""
     from trend_continuation import TrendContinuationStrategy
     strat = TrendContinuationStrategy()
     for _ in range(20):
         strat.analyse(_tc_features())
     result = strat.analyse(_tc_features())
     if result is not None:
-        assert result.tp1_atr_mult == 0.75, (
-            f"Expected tp1_atr_mult=0.75, got {result.tp1_atr_mult}"
+        assert result.tp1_atr_mult == 1.0, (
+            f"Expected tp1_atr_mult=1.0, got {result.tp1_atr_mult}"
+        )
+        assert result.tp2_atr_mult == 1.5, (
+            f"Expected tp2_atr_mult=1.5, got {result.tp2_atr_mult}"
         )
 
 

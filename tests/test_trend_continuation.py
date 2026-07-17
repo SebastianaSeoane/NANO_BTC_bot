@@ -138,3 +138,18 @@ def test_trend_fires_when_compression_would_not():
     # (not blocked by bandwidth gate)
     if t_result is not None:
         assert t_result.strategy_id == "trend_continuation"
+
+
+def test_tp1_and_tp2_atr_mult_are_fixed_2to1_rr_values():
+    """Fixed 2:1 R:R restructure (2026-07-17): TP1=1.0R, TP2=1.5R (both
+    ATR multiples, since TREND_REGIME.stop_mult=1.0 makes R == raw ATR).
+    TP3 (2.0R) is computed directly in trade_manager.py, not a
+    StrategyResult field -- see
+    docs/superpowers/specs/2026-07-17-trend-continuation-fixed-rr-design.md."""
+    strat = TrendContinuationStrategy()
+    for _ in range(10):
+        strat.analyse(_features())
+    result = strat.analyse(_features())
+    if result is not None:
+        assert abs(result.tp1_atr_mult - 1.0) < 0.001
+        assert abs(result.tp2_atr_mult - 1.5) < 0.001

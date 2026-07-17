@@ -132,12 +132,16 @@ class TrendContinuationStrategy(BaseStrategy):
             direction=direction,
             confidence=confidence,
             stop_distance=f.atr_14 * TREND_REGIME.stop_mult,
-            tp1_atr_mult=0.75,  # was 1.5 (last committed value) — exit sim Exp B, re-validated
-                                # 2026-07-16 with fee-awareness and corrected position grouping (N=35):
-                                # still +1.046R vs baseline, unchanged by fees (same fee_r applies to both
-                                # baseline and experiment). See exit_sim/exit_simulator.py
-                                # print_fee_comparison().
-            tp2_atr_mult=3.0,
+            # Fixed 2:1 R:R restructure (2026-07-17): the prior momentum-adaptive
+            # structure's TP1 (0.75R) required a ~57.1% win rate to break even
+            # against this strategy's actual ~46% win rate -- a core driver of
+            # negative expectancy all session. TP1=1.0R, TP2=1.5R here; the
+            # third level (TP3=2.0R, full close, 35/35/30 split, no runner) is
+            # computed directly in trade_manager.py's strategy_id-scoped
+            # override, not a StrategyResult field. See
+            # docs/superpowers/specs/2026-07-17-trend-continuation-fixed-rr-design.md.
+            tp1_atr_mult=1.0,
+            tp2_atr_mult=1.5,
             regime=TREND_REGIME,
             features=features,
             diagnostic={
