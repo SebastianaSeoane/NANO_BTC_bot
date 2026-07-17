@@ -34,6 +34,7 @@ from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
 from compression_breakout import CompressionBreakoutStrategy
 from trend_continuation import TrendContinuationStrategy
+from trend_scalp import TrendScalpStrategy
 from strategy_router import StrategyRouter
 from risk import RiskManager
 from shadow_trader import ShadowTrader
@@ -209,7 +210,8 @@ async def main() -> None:
     signal_engine = SignalEngine(config, has_funding=instrument.has_funding)
     compression_strategy = CompressionBreakoutStrategy(has_funding=instrument.has_funding)
     trend_strategy       = TrendContinuationStrategy()
-    strategy_router      = StrategyRouter([compression_strategy, trend_strategy])
+    trend_scalp_strategy = TrendScalpStrategy()
+    strategy_router      = StrategyRouter([compression_strategy, trend_strategy, trend_scalp_strategy])
     risk_manager = RiskManager(config, instrument)
     performance_tracker = PerformanceTracker(log_dir=config.LOG_DIR)
     portfolio_monitor = PortfolioMonitor(config)

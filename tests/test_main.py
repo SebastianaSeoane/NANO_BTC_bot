@@ -532,3 +532,20 @@ def test_trend_ema_progress_empty_bucket_has_none_win_rate():
     result = m._trend_ema_progress([])
     assert result["aligned"]["win_rate"] is None
     assert result["not_aligned"]["win_rate"] is None
+
+
+# ── TrendScalpStrategy registration ───────────────────────────────────────────
+
+def test_trend_scalp_strategy_registered_in_router():
+    """TrendScalpStrategy must be imported and passed into StrategyRouter
+    alongside the existing two strategies."""
+    src = _get_main_source()
+    assert "from trend_scalp import TrendScalpStrategy" in src
+    assert "TrendScalpStrategy()" in src
+    assert "trend_scalp_strategy" in src
+    # The router construction line itself must include all three strategy variables
+    router_line = [l for l in src.splitlines() if "StrategyRouter([" in l]
+    assert len(router_line) == 1
+    assert "compression_strategy" in router_line[0]
+    assert "trend_strategy" in router_line[0]
+    assert "trend_scalp_strategy" in router_line[0]
