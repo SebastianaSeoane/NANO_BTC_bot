@@ -5,8 +5,9 @@ from collections import deque
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
 from models import Candle
-from tools.ohlcv_backtest import build_snapshot_for_bars, replay_features, find_candidates
+from tools.ohlcv_backtest import build_snapshot_for_bars, replay_features, find_candidates, simulate_from_bar, SimResult
 
 
 def _flat_bars(n: int, price: float = 100.0) -> list[Candle]:
@@ -71,3 +72,75 @@ def test_find_candidates_skips_none_entries():
     bars = _flat_bars(10)   # all None (below warmup)
     features = replay_features(bars)
     assert find_candidates(features) == []
+
+
+def _candle(ts, o, h, l, c, v=1.0):
+    return Candle(ts=ts, open=o, high=h, low=l, close=c, volume=v)
+
+
+def test_simulate_from_bar_long_target_hit_first():
+    bars = [
+        _candle(0, 100, 101, 99, 100),
+        _candle(1, 100, 104, 98, 103),   # high=104 >= target(103.75); low=98 > stop(95)
+    ]
+    result = simulate_from_bar(bars, entry_idx=0, direction="long",
+                                entry_price=100.0, stop_dist=5.0, target_dist=3.75)
+    assert result is not None
+    assert result.outcome == "target"
+    assert result.exit_idx == 1
+    assert result.r_multiple == pytest.approx(0.75)
+
+
+def test_simulate_from_bar_long_stop_hit_first():
+    bars = [
+        _candle(0, 100, 101, 99, 100),
+        _candle(1, 100, 101, 94, 96),    # low=94 <= stop(95); high=101 < target(103.75)
+    ]
+    result = simulate_from_bar(bars, entry_idx=0, direction="long",
+                                entry_price=100.0, stop_dist=5.0, target_dist=3.75)
+    assert result is not None
+    assert result.outcome == "stop"
+    assert result.r_multiple == -1.0
+
+
+def test_simulate_from_bar_same_bar_tie_stop_wins():
+    bars = [
+        _candle(0, 100, 101, 99, 100),
+        _candle(1, 100, 110, 90, 95),    # both stop(95) and target(103.75) touched
+    ]
+    result = simulate_from_bar(bars, entry_idx=0, direction="long",
+                                entry_price=100.0, stop_dist=5.0, target_dist=3.75)
+    assert result is not None
+    assert result.outcome == "stop"
+
+
+def test_simulate_from_bar_never_resolved_returns_none():
+    bars = [
+        _candle(0, 100, 101, 99, 100),
+        _candle(1, 100, 101, 99, 100),   # neither stop nor target touched
+    ]
+    result = simulate_from_bar(bars, entry_idx=0, direction="long",
+                                entry_price=100.0, stop_dist=5.0, target_dist=3.75)
+    assert result is None
+
+
+def test_simulate_from_bar_short_target_hit_first():
+    bars = [
+        _candle(0, 100, 101, 99, 100),
+        _candle(1, 100, 101.5, 96, 97),  # low=96 <= target(96.25); high=101.5 < stop(105)
+    ]
+    result = simulate_from_bar(bars, entry_idx=0, direction="short",
+                                entry_price=100.0, stop_dist=5.0, target_dist=3.75)
+    assert result is not None
+    assert result.outcome == "target"
+
+
+def test_simulate_from_bar_short_stop_hit_first():
+    bars = [
+        _candle(0, 100, 101, 99, 100),
+        _candle(1, 100, 106, 98, 105),   # high=106 >= stop(105); low=98 > target(96.25)
+    ]
+    result = simulate_from_bar(bars, entry_idx=0, direction="short",
+                                entry_price=100.0, stop_dist=5.0, target_dist=3.75)
+    assert result is not None
+    assert result.outcome == "stop"

@@ -72,3 +72,62 @@ def find_candidates(features: list) -> list[int]:
                 and f.volume_percentile >= _MIN_VOLUME_PCT):
             out.append(i)
     return out
+
+
+from dataclasses import dataclass
+
+
+@dataclass
+class SimResult:
+    entry_idx:   int
+    direction:   str      # "long" | "short"
+    entry_price: float
+    exit_price:  float
+    exit_idx:    int
+    outcome:     str      # "stop" | "target"
+    r_multiple:  float
+
+
+def simulate_from_bar(
+    bars: list[Candle],
+    entry_idx: int,
+    direction: str,
+    entry_price: float,
+    stop_dist: float,
+    target_dist: float,
+) -> SimResult | None:
+    """Walk forward from entry_idx+1 through real subsequent bars to find
+    which level is hit first. If both the stop and the target would be
+    touched within the same bar, the stop wins (conservative — matches this
+    project's existing exit-priority convention). Returns None if neither
+    level is hit before the data runs out (still open — the caller must
+    exclude this from results, never force-close at a fabricated price).
+    """
+    if direction == "long":
+        stop_price = entry_price - stop_dist
+        target_price = entry_price + target_dist
+    else:
+        stop_price = entry_price + stop_dist
+        target_price = entry_price - target_dist
+
+    for i in range(entry_idx + 1, len(bars)):
+        bar = bars[i]
+        if direction == "long":
+            stop_hit = bar.low <= stop_price
+            target_hit = bar.high >= target_price
+        else:
+            stop_hit = bar.high >= stop_price
+            target_hit = bar.low <= target_price
+
+        if stop_hit:
+            return SimResult(
+                entry_idx=entry_idx, direction=direction, entry_price=entry_price,
+                exit_price=stop_price, exit_idx=i, outcome="stop", r_multiple=-1.0,
+            )
+        if target_hit:
+            r = target_dist / stop_dist if stop_dist > 0 else 0.0
+            return SimResult(
+                entry_idx=entry_idx, direction=direction, entry_price=entry_price,
+                exit_price=target_price, exit_idx=i, outcome="target", r_multiple=r,
+            )
+    return None
