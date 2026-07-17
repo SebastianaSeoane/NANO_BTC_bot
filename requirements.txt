@@ -2,3 +2,11 @@ websockets>=13.0
 python-dotenv>=1.0
 pytest>=8.0
 pytest-asyncio>=0.24
+
+# Trade Intelligence Engine (research infrastructure, offline/read-only —
+# never imported by production code)
+pandas>=2.0
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.9
+shap>=0.52
