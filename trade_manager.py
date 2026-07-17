@@ -13,6 +13,7 @@ TP1_HIT     = 1
 TRAILING    = 2
 TP2_RESTING = 3
 RUNNER      = 4   # runner portion continues trailing after TP2
+TP3_RESTING = 5   # trend_continuation's fixed 2:1 R:R third level (no runner after this)
 
 _CONTRACT_VALUE = 0.01        # BTC per nano contract
 _FEE_BUFFER_PCT = 0.0002      # fallback breakeven fee buffer when ExitManager is absent
@@ -23,6 +24,7 @@ _EXIT_LABELS = {
     TRAILING:    "Trail Stop",
     TP2_RESTING: "TP2",
     RUNNER:      "Runner Stop",
+    TP3_RESTING: "TP3",
 }
 
 
@@ -120,11 +122,30 @@ class TradeManager:
         direction = pos.direction
         close_dir = "short" if direction == "long" else "long"
 
-        # Determine scale: trend_scalp override (100% TP1, no TP2/runner --
+        # Determine scale: trend_continuation override (fixed 35/35/30 R:R
+        # structure, TP3 fully closes -- see
+        # docs/superpowers/specs/2026-07-17-trend-continuation-fixed-rr-design.md),
+        # trend_scalp override (100% TP1, no TP2/runner --
         # see docs/superpowers/specs/2026-07-17-trend-scalp-experiment-design.md
         # for why the shared MomentumScalingConfig can't express this per-strategy),
         # else adaptive (ExitManager), else legacy 50/50.
-        if sized.signal.strategy_id == "trend_scalp":
+        tp3_ct = 0
+        if sized.signal.strategy_id == "trend_continuation":
+            stop_distance = abs(pos.entry_price - sized.initial_stop)
+            tp1_ct = max(1, round(pos.contracts * 0.35))
+            tp2_ct = max(1, round(pos.contracts * 0.35))
+            if tp1_ct + tp2_ct >= pos.contracts:
+                # Edge case: too few contracts to fit tp1+tp2 at their
+                # rounded sizes AND still leave at least 1 for tp3.
+                # Mirrors exit_manager.py's compute_scale safety pattern.
+                tp1_ct = max(1, (pos.contracts - 1) // 2)
+                tp2_ct = max(1, pos.contracts - 1 - tp1_ct)
+            tp3_ct = pos.contracts - tp1_ct - tp2_ct   # always >= 0 by construction
+            runner_ct = 0
+            pos.tp3 = (pos.entry_price + stop_distance * 2.0 if direction == "long"
+                       else pos.entry_price - stop_distance * 2.0)
+            pos.momentum_score_at_entry = 0.0
+        elif sized.signal.strategy_id == "trend_scalp":
             tp1_ct, tp2_ct, runner_ct = pos.contracts, 0, 0
             pos.momentum_score_at_entry = 0.0
         elif self._exit_mgr is not None:
@@ -141,6 +162,7 @@ class TradeManager:
         pos.tp1_contracts    = tp1_ct
         pos.tp2_contracts    = tp2_ct
         pos.runner_contracts = runner_ct
+        pos.tp3_contracts    = tp3_ct
 
         if self._ledger is not None:
             pos.ledger_trade_id = self._ledger.record_entry(pos, sized)

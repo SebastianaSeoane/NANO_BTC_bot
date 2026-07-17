@@ -1007,7 +1007,7 @@ def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
     r = _regime()
     sig = Signal(timestamp=0.0, direction="long", score=92.0, regime=r,
                  features=f, research=None, rejection_reason=None,
-                 strategy_id="trend_continuation")
+                 strategy_id="compression_breakout")
     sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
                          initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
                          risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
@@ -1022,3 +1022,114 @@ def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
     # scale computation (invariant: the three always sum to total contracts).
     assert pos.tp1_contracts + pos.tp2_contracts + pos.runner_contracts == 10
     assert not (pos.tp1_contracts == 10 and pos.tp2_contracts == 0 and pos.runner_contracts == 0)
+
+
+def test_trend_continuation_entry_computes_35_35_30_split_and_tp3_long():
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=20, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                         risk_dollars=50.0, notional_usd=20_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=20, entry_price=100_000.0,
+                   stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    # stop_distance = |100000 - 98000| = 2000; tp3 = entry + 2000*2.0 = 104000 (long)
+    assert pos.tp3 == pytest.approx(104_000.0)
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 20
+    assert pos.runner_contracts == 0
+    assert pos.tp1_contracts >= 1 and pos.tp2_contracts >= 1 and pos.tp3_contracts >= 1
+    # roughly 35/35/30 of 20 -> 7/7/6
+    assert pos.tp1_contracts == 7
+    assert pos.tp2_contracts == 7
+    assert pos.tp3_contracts == 6
+
+
+def test_trend_continuation_entry_computes_tp3_short():
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="short", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=20, entry_price=100_000.0,
+                         initial_stop=102_000.0, tp1=99_000.0, tp2=98_500.0,
+                         risk_dollars=50.0, notional_usd=20_000.0, leverage=1.0)
+    pos = Position(direction="short", contracts=20, entry_price=100_000.0,
+                   stop=102_000.0, tp1=99_000.0, tp2=98_500.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    # stop_distance = |100000 - 102000| = 2000; tp3 = entry - 2000*2.0 = 96000 (short)
+    assert pos.tp3 == pytest.approx(96_000.0)
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 20
+
+
+def test_trend_continuation_entry_small_position_never_exceeds_total_contracts():
+    """Edge case guard: for very small contract counts, tp1+tp2+tp3 must
+    never exceed total_contracts even after max(1,...) flooring -- mirrors
+    the safety pattern already used in exit_manager.py's compute_scale."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=2, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                         risk_dollars=50.0, notional_usd=2_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=2, entry_price=100_000.0,
+                   stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 2
+    assert pos.tp1_contracts >= 0 and pos.tp2_contracts >= 0 and pos.tp3_contracts >= 0
+
+
+def test_non_trend_continuation_entry_unaffected_by_new_override():
+    """Regression guard: trend_scalp and the default momentum-score path
+    must be completely unaffected by the new trend_continuation branch."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=70.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_scalp")
+    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
+                   stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    assert pos.tp1_contracts == 10
+    assert pos.tp2_contracts == 0
+    assert pos.tp3_contracts == 0   # unaffected -- must stay at the Position default
+    assert pos.tp3 == 0.0           # unaffected -- must stay at the Position default

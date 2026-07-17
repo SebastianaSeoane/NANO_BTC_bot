@@ -69,7 +69,7 @@ class TrailHealthMonitor:
         return 0.0 if self._last_ts == 0.0 else time.monotonic() - self._last_ts
 
 
-_FSM_LABELS = {0: "ENTERED", 1: "TP1_HIT", 2: "TRAILING", 3: "TP2_RESTING", 4: "RUNNER"}
+_FSM_LABELS = {0: "ENTERED", 1: "TP1_HIT", 2: "TRAILING", 3: "TP2_RESTING", 4: "RUNNER", 5: "TP3_RESTING"}
 
 
 def _is_full_stop(trade) -> bool:
