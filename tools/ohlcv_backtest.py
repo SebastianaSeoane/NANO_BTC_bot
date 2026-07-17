@@ -131,3 +131,123 @@ def simulate_from_bar(
                 exit_price=target_price, exit_idx=i, outcome="target", r_multiple=r,
             )
     return None
+
+
+_CV = 0.01                  # BTC per contract (matches instrument.BIT_INSTRUMENT.contract_size)
+_FEE_PCT = 0.0002            # taker fee (matches instrument.BIT_INSTRUMENT.fee_taker_pct)
+_REFERENCE_RISK_USD = 50.0   # fixed per-trade risk for comparable R-to-$ conversion —
+                             # this tool reports outcome distributions, not a compounding
+                             # equity simulation (see design spec's "explicitly out of scope")
+
+
+def _round_trip_fee(entry: float, exit_: float, contracts: int) -> float:
+    return (entry + exit_) * contracts * _CV * _FEE_PCT
+
+
+def _contracts_for_risk(stop_dist: float, risk_usd: float) -> int:
+    if stop_dist <= 0:
+        return 0
+    return max(1, int(risk_usd / (stop_dist * _CV)))
+
+
+def sim_result_to_pnl(result: SimResult, stop_dist: float, risk_usd: float = _REFERENCE_RISK_USD) -> float:
+    """Fee-adjusted USD PnL for one simulated result, using a fixed reference
+    risk per trade (see _REFERENCE_RISK_USD)."""
+    contracts = _contracts_for_risk(stop_dist, risk_usd)
+    gross = result.r_multiple * risk_usd
+    fee = _round_trip_fee(result.entry_price, result.exit_price, contracts)
+    return gross - fee
+
+
+@dataclass
+class BucketStats:
+    n:          int
+    win_rate:   float | None
+    avg_r:      float
+    total_pnl:  float
+    unresolved: int
+
+
+def _bucket_stats(results: list[SimResult], stop_dists: list[float], unresolved: int) -> BucketStats:
+    if not results:
+        return BucketStats(n=0, win_rate=None, avg_r=0.0, total_pnl=0.0, unresolved=unresolved)
+    wins = sum(1 for r in results if r.r_multiple > 0)
+    total_r = sum(r.r_multiple for r in results)
+    pnls = [sim_result_to_pnl(r, sd) for r, sd in zip(results, stop_dists)]
+    return BucketStats(
+        n=len(results),
+        win_rate=round(wins / len(results) * 100, 1),
+        avg_r=round(total_r / len(results), 3),
+        total_pnl=round(sum(pnls), 2),
+        unresolved=unresolved,
+    )
+
+
+def run_backtest(bars: list[Candle]) -> dict:
+    """Run the full entry-direction backtest over an already-3min-aggregated
+    bar series. Returns {"n_candidates": int, "aligned": BucketStats, "counter_trend": BucketStats}."""
+    features = replay_features(bars)
+    candidates = find_candidates(features)
+
+    aligned_results: list[SimResult] = []
+    counter_results: list[SimResult] = []
+    unresolved_aligned = 0
+    unresolved_counter = 0
+
+    for idx in candidates:
+        f = features[idx]
+        bar = bars[idx]
+        stop_dist = f.atr_14 * 1.0        # stop_mult=1.0, matches TREND_REGIME
+        target_dist = stop_dist * 0.75    # matches live tp1_atr_mult
+
+        aligned_dir = "long" if bar.close > f.trend_ema else "short"
+        counter_dir = "short" if aligned_dir == "long" else "long"
+
+        r_aligned = simulate_from_bar(bars, idx, aligned_dir, bar.close, stop_dist, target_dist)
+        r_counter = simulate_from_bar(bars, idx, counter_dir, bar.close, stop_dist, target_dist)
+
+        if r_aligned is None:
+            unresolved_aligned += 1
+        else:
+            aligned_results.append(r_aligned)
+
+        if r_counter is None:
+            unresolved_counter += 1
+        else:
+            counter_results.append(r_counter)
+
+    aligned_stop_dists = [features[r.entry_idx].atr_14 * 1.0 for r in aligned_results]
+    counter_stop_dists = [features[r.entry_idx].atr_14 * 1.0 for r in counter_results]
+
+    return {
+        "n_candidates": len(candidates),
+        "aligned": _bucket_stats(aligned_results, aligned_stop_dists, unresolved_aligned),
+        "counter_trend": _bucket_stats(counter_results, counter_stop_dists, unresolved_counter),
+    }
+
+
+def print_report(result: dict) -> None:
+    print("\n" + "=" * 70)
+    print("OHLCV ENTRY-DIRECTION BACKTEST — trend-aligned vs. counter-trend")
+    print("=" * 70)
+    print(f"Candidate bars (bandwidth/ATR/volume gates passed): {result['n_candidates']}")
+    for label, key in (("Trend-aligned", "aligned"), ("Counter-trend", "counter_trend")):
+        s = result[key]
+        wr = f"{s.win_rate:.1f}%" if s.win_rate is not None else "n/a"
+        print(f"\n{label}:")
+        print(f"  n={s.n}  win_rate={wr}  avg_r={s.avg_r:+.3f}  "
+              f"total_pnl=${s.total_pnl:+.2f}  unresolved={s.unresolved}")
+    print()
+
+
+if __name__ == "__main__":
+    from market_data import aggregate_1m_to_3m
+    from tools.historical_data import load_cached_candles, _default_cache_path
+
+    symbol = sys.argv[1] if len(sys.argv) > 1 else "BIT-31JUL26-CDE"
+    cache_path = _default_cache_path(symbol)
+    candles_1m = load_cached_candles(cache_path)
+    bars_3m = aggregate_1m_to_3m(candles_1m)
+    print(f"Loaded {len(candles_1m)} 1-min candles -> {len(bars_3m)} 3-min bars")
+    result = run_backtest(bars_3m)
+    print_report(result)

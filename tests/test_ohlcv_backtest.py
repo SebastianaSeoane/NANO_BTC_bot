@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 from models import Candle
-from tools.ohlcv_backtest import build_snapshot_for_bars, replay_features, find_candidates, simulate_from_bar, SimResult
+from tools.ohlcv_backtest import build_snapshot_for_bars, replay_features, find_candidates, simulate_from_bar, SimResult, run_backtest, BucketStats
 
 
 def _flat_bars(n: int, price: float = 100.0) -> list[Candle]:
@@ -144,3 +144,47 @@ def test_simulate_from_bar_short_stop_hit_first():
                                 entry_price=100.0, stop_dist=5.0, target_dist=3.75)
     assert result is not None
     assert result.outcome == "stop"
+
+
+def test_run_backtest_on_flat_history_finds_no_candidates():
+    bars = _flat_bars(60)
+    result = run_backtest(bars)
+    assert result["n_candidates"] == 0
+    assert result["aligned"].n == 0
+    assert result["aligned"].win_rate is None
+    assert result["counter_trend"].n == 0
+
+
+def test_run_backtest_smoke_on_volatile_synthetic_history():
+    """Full-pipeline smoke test: must complete and return well-formed stats
+    for both buckets on data that actually clears the gates somewhere."""
+    bars = _volatile_bars(300)
+    result = run_backtest(bars)
+    assert isinstance(result["n_candidates"], int)
+    assert result["n_candidates"] >= 0
+    for bucket_key in ("aligned", "counter_trend"):
+        stats = result[bucket_key]
+        assert isinstance(stats, BucketStats)
+        assert stats.n >= 0
+        assert stats.unresolved >= 0
+        if stats.n > 0:
+            assert stats.win_rate is not None
+            assert 0.0 <= stats.win_rate <= 100.0
+
+
+def test_bucket_stats_empty_bucket_has_none_win_rate():
+    from tools.ohlcv_backtest import _bucket_stats
+    stats = _bucket_stats([], [], unresolved=0)
+    assert stats.n == 0
+    assert stats.win_rate is None
+    assert stats.total_pnl == 0.0
+
+
+def test_sim_result_to_pnl_subtracts_fees():
+    from tools.ohlcv_backtest import sim_result_to_pnl, SimResult
+    win = SimResult(entry_idx=0, direction="long", entry_price=100.0,
+                     exit_price=103.75, exit_idx=1, outcome="target", r_multiple=0.75)
+    pnl = sim_result_to_pnl(win, stop_dist=5.0, risk_usd=50.0)
+    gross = 0.75 * 50.0
+    assert pnl < gross    # fees must reduce the gross reference-risk PnL
+    assert pnl > 0        # this win is large enough to survive fees at this size
