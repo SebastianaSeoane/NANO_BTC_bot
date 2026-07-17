@@ -13,6 +13,36 @@ logger = logging.getLogger(__name__)
 _STALE_TIMEOUT_S = 5.0
 
 
+def _combine_3m_bars(three: list[Candle]) -> Candle:
+    """Combine exactly 3 consecutive 1-minute Candle objects into one 3-minute Candle."""
+    return Candle(
+        ts=three[0].ts,
+        open=three[0].open,
+        high=max(c.high for c in three),
+        low=min(c.low for c in three),
+        close=three[2].close,
+        volume=sum(c.volume for c in three),
+    )
+
+
+def aggregate_1m_to_3m(bars: list[Candle]) -> list[Candle]:
+    """Group 1-minute candles into non-overlapping 3-minute candles (batch mode).
+
+    Input need not be pre-sorted or de-duplicated by ts — Coinbase resends
+    updates to in-progress candles under the same ts, same convention as the
+    live streaming buffer in MarketDataEngine._apply_candle. Trailing bars
+    that don't fill a complete group of 3 are dropped (incomplete).
+    """
+    dedup: dict[int, Candle] = {}
+    for b in bars:
+        dedup[b.ts] = b
+    sorted_bars = sorted(dedup.values(), key=lambda c: c.ts)
+    result: list[Candle] = []
+    for i in range(0, len(sorted_bars) - 2, 3):
+        result.append(_combine_3m_bars(sorted_bars[i:i + 3]))
+    return result
+
+
 class MarketDataEngine:
     def __init__(self) -> None:
         self._book = OrderBookEngine()
@@ -87,14 +117,7 @@ class MarketDataEngine:
             # Wait for 4 entries so the oldest 3 are confirmed complete (4th proves they closed)
             sorted_bars = sorted(self._min1_buffer.values(), key=lambda c: c.ts)
             three = sorted_bars[:3]
-            bar_3m = Candle(
-                ts=three[0].ts,
-                open=three[0].open,
-                high=max(c.high for c in three),
-                low=min(c.low for c in three),
-                close=three[2].close,
-                volume=sum(c.volume for c in three),
-            )
+            bar_3m = _combine_3m_bars(three)
             self.snapshot.candles_3m.append(bar_3m)
             self.snapshot.open_interest_change = (
                 self.snapshot.open_interest - self._prev_candle_oi

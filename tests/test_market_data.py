@@ -200,3 +200,76 @@ def test_route_sets_snapshot_timestamp():
 # and the guard permanently blocked 3m bar construction on every startup. See
 # git history / memory for the incident; do not re-add a rigid ts-delta check
 # without validating actual candle spacing against the live API first.
+
+
+def test_combine_3m_bars_aggregates_ohlcv_correctly():
+    from market_data import _combine_3m_bars
+    from models import Candle
+    three = [
+        Candle(ts=100, open=10.0, high=12.0, low=9.0,  close=11.0, volume=1.0),
+        Candle(ts=160, open=11.0, high=15.0, low=10.5, close=14.0, volume=2.0),
+        Candle(ts=220, open=14.0, high=14.5, low=8.0,  close=13.0, volume=3.0),
+    ]
+    result = _combine_3m_bars(three)
+    assert result.ts == 100          # first bar's ts
+    assert result.open == 10.0       # first bar's open
+    assert result.high == 15.0       # max across the three
+    assert result.low == 8.0         # min across the three
+    assert result.close == 13.0      # last bar's close
+    assert result.volume == 6.0      # sum across the three
+
+
+def test_aggregate_1m_to_3m_groups_consecutive_triples():
+    from market_data import aggregate_1m_to_3m
+    from models import Candle
+    bars = [Candle(ts=i * 60, open=float(i), high=float(i) + 1,
+                    low=float(i) - 1, close=float(i) + 0.5, volume=1.0)
+            for i in range(9)]  # 9 bars -> exactly 3 groups of 3
+    result = aggregate_1m_to_3m(bars)
+    assert len(result) == 3
+    assert result[0].ts == 0
+    assert result[1].ts == 180   # first bar of the 2nd group of 3 (i=3 -> ts=180)
+    assert result[2].ts == 360
+
+
+def test_aggregate_1m_to_3m_drops_incomplete_trailing_group():
+    from market_data import aggregate_1m_to_3m
+    from models import Candle
+    bars = [Candle(ts=i * 60, open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0)
+            for i in range(8)]  # 8 bars -> 2 complete groups, 2 leftover dropped
+    result = aggregate_1m_to_3m(bars)
+    assert len(result) == 2
+
+
+def test_aggregate_1m_to_3m_dedupes_by_ts_keeping_last():
+    from market_data import aggregate_1m_to_3m
+    from models import Candle
+    bars = [
+        Candle(ts=0,   open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0),
+        Candle(ts=60,  open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0),
+        Candle(ts=120, open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0),
+        Candle(ts=60,  open=9.0, high=9.0, low=9.0, close=9.0, volume=9.0),  # resend of ts=60
+    ]
+    result = aggregate_1m_to_3m(bars)
+    assert len(result) == 1
+    assert result[0].volume == 1.0 + 9.0 + 1.0  # ts=0, ts=60(resent), ts=120 — sorted by ts
+
+
+def test_apply_candle_still_emits_identical_3m_bars_after_extraction():
+    """Regression guard: live streaming behavior must be byte-identical to
+    before the _combine_3m_bars extraction."""
+    from market_data import MarketDataEngine
+    engine = MarketDataEngine()
+    for i in range(4):
+        engine._apply_candle({
+            "start": str(i * 60), "open": str(i), "high": str(i + 1),
+            "low": str(i - 1), "close": str(i + 0.5), "volume": "1.0",
+        })
+    assert len(engine.snapshot.candles_3m) == 1
+    bar = engine.snapshot.candles_3m[0]
+    assert bar.ts == 0
+    assert bar.open == 0.0
+    assert bar.high == 3.0    # max(1,2,3) from bars i=0,1,2
+    assert bar.low == -1.0    # min(-1,0,1) from bars i=0,1,2
+    assert bar.close == 2.5   # i=2 -> close = 2 + 0.5
+    assert bar.volume == 3.0  # 1.0 * 3
