@@ -87,6 +87,18 @@ def _is_full_stop(trade) -> bool:
     )
 
 
+def _is_full_win(trade) -> bool:
+    """True only for a full TP3 close (trend_continuation's fixed 2:1 R:R
+    structure) -- triggers the post-win cooldown. No strategy_id check
+    needed: only trend_continuation positions ever produce a "TP3"
+    exit_reason, the same way _is_full_stop needs no strategy check today.
+    """
+    return (
+        getattr(trade, "exit_reason", "") == "TP3"
+        and getattr(trade, "pnl", 0.0) > 0.0
+    )
+
+
 def _build_position_data(pos: "Position", mark: float, instrument: object) -> dict:
     """Build the dashboard position dict, FSM-state-aware.
 
@@ -396,6 +408,8 @@ async def main() -> None:
                     latest = portfolio_monitor.closed_trades[-1]
                     if _is_full_stop(latest):
                         signal_engine.record_stop_loss()
+                    if _is_full_win(latest):
+                        signal_engine.record_full_win()
                     _last_closed_count = closed_count
 
                 if portfolio_monitor.halt:

@@ -337,3 +337,49 @@ def test_evaluate_logs_trend_ema_to_diag_queue():
     engine.evaluate(_router(trend_ema=99_500.0), open_position=None, diag_queue=diag_queue)
     logged = diag_queue.put_nowait.call_args[0][0]
     assert logged["trend_ema"] == 99_500.0
+
+
+# ── Post-win cooldown ─────────────────────────────────────────────────────────
+
+def test_post_win_cooldown_rejects_and_is_distinct_from_post_stop_cooldown():
+    engine = SignalEngine(_make_config())
+    engine.record_full_win()
+
+    diag_queue = MagicMock()
+    engine.evaluate(_router(), open_position=None, diag_queue=diag_queue)
+
+    logged = diag_queue.put_nowait.call_args[0][0]
+    assert logged["stage"] == "post_win_cooldown"
+    assert "post_win_cooldown" in logged["reason"]
+    assert "post_stop_cooldown" not in logged["reason"]
+
+
+def test_post_win_cooldown_does_not_trigger_post_stop_cooldown_state():
+    """The two cooldowns must be tracked completely independently -- setting
+    one must never affect the other's deadline."""
+    engine = SignalEngine(_make_config())
+    engine.record_full_win()
+    assert engine._stop_cooldown_until == 0.0   # untouched by record_full_win()
+
+
+def test_post_stop_cooldown_does_not_trigger_post_win_cooldown_state():
+    engine = SignalEngine(_make_config())
+    engine.record_stop_loss()
+    assert engine._win_cooldown_until == 0.0   # untouched by record_stop_loss()
+
+
+def test_post_win_cooldown_expires_after_10_minutes():
+    import time as time_module
+    engine = SignalEngine(_make_config())
+    engine.record_full_win()
+    # Simulate the deadline having already passed.
+    engine._win_cooldown_until = time_module.monotonic() - 1.0
+
+    diag_queue = MagicMock()
+    result = engine.evaluate(_router(), open_position=None, diag_queue=diag_queue)
+    # Should NOT be rejected for post_win_cooldown once expired (may still
+    # be None/rejected for an unrelated reason depending on _router()'s
+    # default features -- only assert the specific cooldown reason is gone).
+    if diag_queue.put_nowait.called:
+        logged = diag_queue.put_nowait.call_args[0][0]
+        assert logged.get("stage") != "post_win_cooldown"

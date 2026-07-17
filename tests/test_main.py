@@ -414,6 +414,33 @@ def test_shutdown_close_does_not_trigger_cooldown():
     assert m._is_full_stop(_trade(0, "Shutdown", -3.0)) is False
 
 
+# ── _is_full_win (post-win cooldown gate) ────────────────────────────────────
+
+def test_full_win_triggers_cooldown():
+    """A full TP3 close (exit_reason='TP3', positive pnl) qualifies."""
+    m = _import_main()
+    assert m._is_full_win(_trade(0, "TP3", 45.0)) is True
+
+
+def test_tp1_partial_does_not_trigger_win_cooldown():
+    m = _import_main()
+    assert m._is_full_win(_trade(0, "TP1", 30.0)) is False
+
+
+def test_negative_pnl_tp3_does_not_trigger_win_cooldown():
+    """Defensive: TP3 is a profit target, but guard against a hypothetical
+    negative-pnl TP3 record (e.g. from a data anomaly) still not
+    triggering a WIN cooldown -- belt and suspenders, mirrors _is_full_stop's
+    own defensive pnl-sign check."""
+    m = _import_main()
+    assert m._is_full_win(_trade(0, "TP3", -5.0)) is False
+
+
+def test_full_stop_does_not_trigger_win_cooldown():
+    m = _import_main()
+    assert m._is_full_win(_trade(0, "Stop", -52.0)) is False
+
+
 # ── Gateway connect timeout (regression: infinite hang on bad credentials) ────
 
 @pytest.mark.asyncio

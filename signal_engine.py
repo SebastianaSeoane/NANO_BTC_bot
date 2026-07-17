@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 _PENDING_TIMEOUT       = 30.0
 _POST_STOP_COOLDOWN_S  = 25 * 60   # 25 minutes after a full -1R stop (fsm_exit_state=ENTERED)
+_POST_WIN_COOLDOWN_S   = 10 * 60   # 10 minutes after a full TP3 win (trend_continuation's fixed 2:1 R:R close)
 
 
 class SignalEngine:
@@ -21,6 +22,7 @@ class SignalEngine:
         self._pending: bool = False
         self._pending_since: float = 0.0
         self._stop_cooldown_until: float = 0.0   # monotonic deadline for post-stop cooldown
+        self._win_cooldown_until: float = 0.0    # monotonic deadline for post-win cooldown
 
     def mark_accepted(self) -> None:
         self._pending = True
@@ -39,6 +41,16 @@ class SignalEngine:
         """
         self._stop_cooldown_until = time.monotonic() + _POST_STOP_COOLDOWN_S
         logger.info("[COOLDOWN] Post-stop cooldown active for %dm", _POST_STOP_COOLDOWN_S // 60)
+
+    def record_full_win(self) -> None:
+        """Start 10-minute cooldown after a full TP3 win (trend_continuation's
+        fixed 2:1 R:R structure closing the entire position at its final
+        target). Tracked completely independently from the post-stop
+        cooldown -- a win and a loss mean very different things
+        operationally and must never be conflated in diagnostics.
+        """
+        self._win_cooldown_until = time.monotonic() + _POST_WIN_COOLDOWN_S
+        logger.info("[COOLDOWN] Post-win cooldown active for %dm", _POST_WIN_COOLDOWN_S // 60)
 
     def evaluate(
         self,
@@ -104,6 +116,12 @@ class SignalEngine:
         if time.monotonic() < self._stop_cooldown_until:
             remaining_m = (self._stop_cooldown_until - time.monotonic()) / 60
             reject(f"post_stop_cooldown_{remaining_m:.0f}m", "post_stop_cooldown")
+            return None
+
+        # Post-win cooldown: 10 minutes after a full TP3 win
+        if time.monotonic() < self._win_cooldown_until:
+            remaining_m = (self._win_cooldown_until - time.monotonic()) / 60
+            reject(f"post_win_cooldown_{remaining_m:.0f}m", "post_win_cooldown")
             return None
 
         # No strategy triggered
