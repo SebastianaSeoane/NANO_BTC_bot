@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from models import Candle, MarketSnapshot
 from feature_store import FeatureEngine
 from trend_continuation import _MIN_BANDWIDTH_PCT, _MIN_ATR_PCT, _MIN_VOLUME_PCT
+from instrument import BIT_INSTRUMENT
 
 
 def build_snapshot_for_bars(bars: list[Candle]) -> MarketSnapshot:
@@ -133,8 +134,8 @@ def simulate_from_bar(
     return None
 
 
-_CV = 0.01                  # BTC per contract (matches instrument.BIT_INSTRUMENT.contract_size)
-_FEE_PCT = 0.0002            # taker fee (matches instrument.BIT_INSTRUMENT.fee_taker_pct)
+_CV = BIT_INSTRUMENT.contract_size   # BTC per contract
+_FEE_PCT = BIT_INSTRUMENT.fee_taker_pct   # fee, read live instead of a copy that can go stale
 _REFERENCE_RISK_USD = 50.0   # fixed per-trade risk for comparable R-to-$ conversion —
                              # this tool reports outcome distributions, not a compounding
                              # equity simulation (see design spec's "explicitly out of scope")
