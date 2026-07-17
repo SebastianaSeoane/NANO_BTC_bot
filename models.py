@@ -172,6 +172,8 @@ class Position:
     stop_order_id: str | None = None
     tp1_order_id: str | None = None
     tp2_order_id: str | None = None
+    tp3_order_id: str | None = None
+    tp3: float = 0.0
     entry_signal: object | None = None   # SizedSignal — carried for trade analytics
     ledger_trade_id: int = 0              # research_ledger.py trade_id for linking entry/exit rows
     # Exit management state (populated by TradeManager / ExitManager)
@@ -182,6 +184,7 @@ class Position:
     cumulative_realized_pnl: float = 0.0  # TP1 + TP2 partial close P&L
     tp1_contracts: int = 0                # planned close count at TP1
     tp2_contracts: int = 0                # planned close count at TP2
+    tp3_contracts: int = 0                # planned close count at TP3 (trend_continuation's fixed 2:1 R:R only)
     runner_contracts: int = 0             # contracts held after TP2 as runner
     momentum_score_at_entry: float = 0.0  # momentum score used for scaling decision
     # MFE / MAE analytics — initialized in on_entry, updated each update_trail tick
@@ -196,6 +199,7 @@ class Position:
     last_features: object = None
     # Monotonic timestamp when TP2_RESTING was entered; used for timeout guard
     tp2_resting_since: float = 0.0
+    tp3_resting_since: float = 0.0
     # True when FSM was forced to RUNNER by a manual partial close (not by natural TP2 fill).
     # Used by the dashboard to show "CANCELLED" instead of "FILLED" for TP1/TP2.
     manual_partial_close: bool = False
