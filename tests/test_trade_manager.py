@@ -865,6 +865,60 @@ def test_trend_scalp_entry_forces_full_tp1_no_tp2_no_runner():
     assert pos.runner_contracts == 0
 
 
+def test_trend_scalp_tp1_fill_fully_closes_no_phantom_remainder():
+    """Regression for the code-review bug found in commit 6ed5365: trend_scalp
+    sets tp1_contracts == pos.contracts (100% at TP1), so _transition_tp1_hit's
+    old `remaining = max(1, pos.contracts - tp1_ct)` floored a zero remainder
+    up to 1, placing a real stop-limit order for a phantom contract and leaving
+    the position "open" in TP1_HIT -- which then double-recorded PnL on the
+    very next update_trail() tick (tp2_atr_mult == tp1_atr_mult for trend_scalp).
+
+    Full lifecycle: on_entry() with a trend_scalp signal, then the TP1 order
+    actually filling via on_fill(). Must fully close with a single PnL record
+    and no second stop order for the nonexistent remainder.
+    """
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=70.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_scalp")
+    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
+                   stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+    assert pos.tp1_contracts == 10   # sanity: 100%-at-TP1 sizing is in effect
+
+    # place_limit has been called twice so far: the initial stop and TP1
+    # placement at entry. Simulate the TP1 order actually filling.
+    asyncio.run(tm.on_fill(pos.tp1_order_id, 100_648.0))
+
+    # No third place_limit call -- i.e. no phantom stop-limit order placed
+    # for a "remaining" contract that doesn't exist.
+    assert exec_eng.place_limit.call_count == 2
+
+    # Position is fully closed out, not left dangling in TP1_HIT.
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+
+    # Exactly one TradeStats record for the whole position -- not a second,
+    # spurious one from routing the phantom contract through TP2 as well.
+    pt.record_trade.assert_called_once()
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.contracts == 10
+    assert stats.exit_reason == "TP1"
+
+
 def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
     """Regression guard: any OTHER strategy_id must be completely
     unaffected by the trend_scalp override -- still uses the existing

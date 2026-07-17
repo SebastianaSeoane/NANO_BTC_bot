@@ -213,8 +213,8 @@ class TradeManager:
                 pos.mfe_ts    = time.monotonic()
 
         # Fallback to 50/50 when on_entry() was not called (e.g. manual test setups)
-        tp1_ct    = pos.tp1_contracts if pos.tp1_contracts > 0 else max(1, pos.contracts // 2)
-        remaining = max(1, pos.contracts - tp1_ct)
+        tp1_ct        = pos.tp1_contracts if pos.tp1_contracts > 0 else max(1, pos.contracts // 2)
+        raw_remaining = pos.contracts - tp1_ct
 
         pnl_per  = (fill_price - pos.entry_price if pos.direction == "long"
                     else pos.entry_price - fill_price)
@@ -251,6 +251,22 @@ class TradeManager:
         )
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(tp1_stats)
+
+        if raw_remaining <= 0:
+            # TP1 consumed the entire position (e.g. trend_scalp's 100%-at-target
+            # sizing) -- there is no remainder to trail or place a stop for.
+            # tp1_stats above already recorded the full position's exit; finish
+            # closing out state here instead of placing a phantom stop order for
+            # a position that no longer exists.
+            self.open_position = None
+            self._exec.open_position = None
+            await self._metrics.put({
+                "event": "tp1_full_close", "fsm_state": ENTERED, "ts": time.time(),
+                "pnl": tp1_pnl, "contracts_closed": tp1_ct,
+            })
+            return
+
+        remaining = raw_remaining
 
         # Compute breakeven stop price
         if self._exit_mgr is not None:
