@@ -141,14 +141,46 @@ class TestBreakevenStop:
         assert be == pytest.approx(61_999.0)
 
     def test_long_with_fees(self):
+        # fee_adj covers the ROUND-TRIP fee (both legs), so it's 2x the
+        # one-sided entry * fee_pct.
         mgr = self._mgr(offset_ticks=0, include_fees=True, fee_pct=0.001)
         be = mgr.breakeven_stop(62_000.0, "long")
-        assert be == pytest.approx(62_062.0)
+        assert be == pytest.approx(62_124.0)
 
     def test_short_with_fees(self):
         mgr = self._mgr(offset_ticks=0, include_fees=True, fee_pct=0.001)
         be = mgr.breakeven_stop(62_000.0, "short")
-        assert be == pytest.approx(61_938.0)
+        assert be == pytest.approx(61_876.0)
+
+    def test_hitting_breakeven_exactly_is_not_net_negative_after_real_fees(self):
+        """Regression guard for the fee-under-compensation bug.
+
+        Real round-trip fee is (entry + exit) * contracts * contract_size *
+        fee_pct (trade_manager._round_trip_fees) — charged on BOTH legs. If
+        breakeven_stop only buffers for ONE leg's fee, a position exiting at
+        exactly the computed breakeven price still nets a loss. This must
+        not happen: net PnL at the calculated breakeven price must be >= 0.
+        """
+        fee_pct = 0.0002       # BIT taker fee
+        contract_size = 0.01   # BIT contract size
+        tick_size = 5.0        # BIT tick size
+        contracts = 28
+        entry = 63_075.0
+
+        mgr = self._mgr(
+            offset_ticks=2, tick_size=tick_size,
+            include_fees=True, fee_pct=fee_pct,
+        )
+
+        for direction, sign in (("long", 1), ("short", -1)):
+            exit_price = mgr.breakeven_stop(entry, direction)
+            gross_pnl = (exit_price - entry) * sign * contracts * contract_size
+            real_fee = (entry + exit_price) * contracts * contract_size * fee_pct
+            net_pnl = gross_pnl - real_fee
+            assert net_pnl >= 0, (
+                f"{direction}: breakeven stop netted a loss after real fees "
+                f"(gross={gross_pnl:.4f}, fee={real_fee:.4f}, net={net_pnl:.4f})"
+            )
 
 
 class TestCheckBreakeven:

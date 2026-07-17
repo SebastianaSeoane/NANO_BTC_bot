@@ -183,9 +183,15 @@ class ExitManager:
     # ── Upgrade 2: Breakeven ───────────────────────────────────────────────────
 
     def breakeven_stop(self, entry: float, direction: str) -> float:
-        """Compute the breakeven stop price: entry ± (fees + offset buffer)."""
+        """Compute the breakeven stop price: entry ± (fees + offset buffer).
+
+        fee_adj covers the ROUND-TRIP fee (entry leg + exit leg), not just
+        one side — actual fees are charged on both legs (see
+        trade_manager._round_trip_fees), so a one-sided buffer left this
+        stop net-negative after fees even when hit exactly as calculated.
+        """
         cfg = self._be
-        fee_adj  = entry * cfg.fee_pct if cfg.include_fees else 0.0
+        fee_adj  = entry * cfg.fee_pct * 2 if cfg.include_fees else 0.0
         tick_adj = cfg.offset_ticks * cfg.tick_size
         if direction == "long":
             return entry + fee_adj + tick_adj
