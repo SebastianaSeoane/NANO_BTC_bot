@@ -219,10 +219,14 @@ class TradeManager:
         if order_id == pos.tp1_order_id and pos.fsm_state == ENTERED:
             await self._transition_tp1_hit(pos, fill_price)
         elif order_id == pos.tp2_order_id and pos.fsm_state == TP2_RESTING:
-            if pos.runner_contracts > 0:
+            if pos.tp3_contracts > 0:
+                await self._transition_tp2_hit_to_tp3(pos, fill_price)
+            elif pos.runner_contracts > 0:
                 await self._transition_tp2_hit(pos, fill_price)
             else:
                 await self._close_position(pos, fill_price, TP2_RESTING)
+        elif order_id == pos.tp3_order_id and pos.fsm_state == TP3_RESTING:
+            await self._close_position(pos, fill_price, TP3_RESTING)
         elif order_id == pos.stop_order_id:
             await self._close_position(pos, fill_price, pos.fsm_state)
 
@@ -412,6 +416,89 @@ class TradeManager:
             tp2_ct, fill_price, tp2_pnl, runner_ct,
         )
 
+    # ── TP2 partial → TP3_RESTING (trend_continuation's fixed 2:1 R:R only) ────
+
+    async def _transition_tp2_hit_to_tp3(self, pos: Position, fill_price: float) -> None:
+        """Close tp2_contracts at TP2; place a resting limit order for the
+        remaining tp3_contracts at pos.tp3 and enter TP3_RESTING (a fixed
+        final target, not an open-ended runner). Only reached when
+        pos.tp3_contracts > 0 (currently only trend_continuation's fixed
+        2:1 R:R structure) -- every other strategy's TP2 fill continues
+        through the unmodified _transition_tp2_hit -> RUNNER path.
+        """
+        if pos.direction == "long":
+            if fill_price > pos.mfe_price:
+                pos.mfe_price = fill_price
+                pos.mfe_ts    = time.monotonic()
+        else:
+            if fill_price < pos.mfe_price:
+                pos.mfe_price = fill_price
+                pos.mfe_ts    = time.monotonic()
+
+        tp2_ct   = pos.tp2_contracts
+        pnl_per  = (fill_price - pos.entry_price if pos.direction == "long"
+                    else pos.entry_price - fill_price)
+        tp2_fees = self._round_trip_fees(pos.entry_price, fill_price, tp2_ct)
+        tp2_pnl  = pnl_per * tp2_ct * self._cv - tp2_fees
+        pos.cumulative_realized_pnl += tp2_pnl
+
+        entry_score = bw_pct = vol_pct = ofi = risk_dollars = trend_ema = 0.0
+        regime_label = strategy_id = ""
+        if pos.entry_signal is not None:
+            sig          = pos.entry_signal.signal
+            entry_score  = sig.score
+            regime_label = sig.regime.label
+            bw_pct       = sig.features.bandwidth_percentile
+            vol_pct      = sig.features.volume_percentile
+            ofi          = sig.features.weighted_ofi
+            trend_ema    = sig.features.trend_ema
+            risk_dollars = pos.entry_signal.risk_dollars
+            strategy_id  = sig.strategy_id
+        actual_risk = self._actual_risk(pos)
+        r_multiple  = round(tp2_pnl / actual_risk, 2) if actual_risk > 0 else 0.0
+
+        tp2_stats = TradeStats(
+            direction=pos.direction, entry=pos.entry_price, exit=fill_price,
+            contracts=tp2_ct, pnl=tp2_pnl, slippage_bps=0.0,
+            duration_s=time.monotonic() - pos.opened_at,
+            fsm_exit_state=TP2_RESTING, ts=time.time(),
+            entry_score=entry_score, regime=regime_label,
+            bandwidth_pct=bw_pct, volume_pct=vol_pct, ofi=ofi,
+            risk_dollars=risk_dollars, r_multiple=r_multiple, exit_reason="TP2",
+            strategy_id=strategy_id, fees=tp2_fees, position_id=pos.position_id,
+            trend_ema=trend_ema,
+        )
+        if self._performance_tracker is not None:
+            self._performance_tracker.record_trade(tp2_stats)
+
+        tp3_ct                = pos.tp3_contracts
+        pos.contracts         = tp3_ct
+        pos.tp3_contracts     = 0
+        pos.tp2_contracts     = 0
+        pos.tp2_order_id      = None
+        pos.fsm_state         = TP3_RESTING
+        pos.tp3_resting_since = time.monotonic()
+
+        close_dir = "short" if pos.direction == "long" else "long"
+        if pos.stop_order_id:
+            await self._exec.cancel(pos.stop_order_id)
+            pos.stop_order_id = None
+
+        tp3_id = await self._exec.place_limit(
+            close_dir, pos.tp3, tp3_ct,
+            reduce_only=True, post_only=True,
+        )
+        pos.tp3_order_id = tp3_id
+
+        await self._metrics.put({
+            "event": "tp2_partial_close_to_tp3", "fsm_state": TP3_RESTING, "ts": time.time(),
+            "pnl": tp2_pnl, "contracts_closed": tp2_ct, "tp3_remaining": tp3_ct,
+        })
+        logger.info(
+            "TP2 partial (trend_continuation): %d contracts at %.2f  P&L=%.4f  tp3_remaining=%d resting",
+            tp2_ct, fill_price, tp2_pnl, tp3_ct,
+        )
+
     # ── Trail / breakeven loop (called every 1 s) ──────────────────────────────
 
     async def update_trail(self, mark_price: float, features=None) -> None:
@@ -508,6 +595,8 @@ class TradeManager:
         if pos.fsm_state not in (TRAILING, RUNNER):
             if pos.fsm_state == TP2_RESTING:
                 await self._check_tp2_resting_timeout(pos)
+            elif pos.fsm_state == TP3_RESTING:
+                await self._check_tp3_resting_timeout(pos)
             return
 
         # ── Adaptive trail distance ────────────────────────────────────────────
@@ -526,7 +615,8 @@ class TradeManager:
                 if pos.stop_order_id:
                     await self._exec.cancel(pos.stop_order_id)
                     pos.stop_order_id = None
-                close_ct = pos.tp2_contracts if pos.runner_contracts > 0 else pos.contracts
+                close_ct = (pos.tp2_contracts if (pos.runner_contracts > 0 or pos.tp3_contracts > 0)
+                            else pos.contracts)
                 tp2_id = await self._exec.place_limit(
                     close_dir, pos.tp2, close_ct,
                     reduce_only=True, post_only=True,
@@ -612,6 +702,32 @@ class TradeManager:
             elapsed, pos.stop, pos.contracts, pos.tp2_contracts, pos.runner_contracts,
         )
 
+    async def _check_tp3_resting_timeout(self, pos: Position) -> None:
+        """Place a protective stop for ALL remaining contracts when TP3 fill
+        is overdue. Mirrors _check_tp2_resting_timeout exactly (30s
+        threshold) -- only reached by positions with a genuine fixed TP3
+        target (trend_continuation's fixed 2:1 R:R structure), never by
+        strategies still using the open-ended RUNNER phase.
+        """
+        elapsed = time.monotonic() - pos.tp3_resting_since
+        if elapsed <= 30.0:
+            return
+        if pos.stop_order_id is not None:
+            return   # stop already placed by a previous timeout cycle — nothing to do
+        if pos.tp3_order_id:
+            await self._exec.cancel(pos.tp3_order_id)
+            pos.tp3_order_id = None
+        close_dir = "short" if pos.direction == "long" else "long"
+        stop_id = await self._exec.place_limit(
+            close_dir, pos.stop, pos.contracts,
+            reduce_only=True, post_only=False,
+        )
+        pos.stop_order_id = stop_id
+        logger.warning(
+            "[TP3_RESTING] timeout after %.0fs — TP3 cancelled, stop placed at %.0f for %d contracts",
+            elapsed, pos.stop, pos.contracts,
+        )
+
     # ── Close position (full or runner) ───────────────────────────────────────
 
     async def _close_position(
@@ -630,7 +746,9 @@ class TradeManager:
         if exit_reason_override is not None:
             slippage_bps = 0.0   # time/manual exits have no order-level reference price
         else:
-            expected = pos.tp2 if exit_state == TP2_RESTING else pos.stop
+            expected = (pos.tp2 if exit_state == TP2_RESTING
+                        else pos.tp3 if exit_state == TP3_RESTING
+                        else pos.stop)
             slippage_bps = (abs(exit_price - expected) / expected * 10_000
                             if expected else 0.0)
 

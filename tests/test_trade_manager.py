@@ -1,4 +1,5 @@
 import asyncio
+import time
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 from models import Position, SizedSignal, Signal, Regime, FeatureSnapshot, ResearchResult
@@ -1222,3 +1223,130 @@ def test_non_trend_continuation_entry_unaffected_by_new_override():
     assert pos.tp2_contracts == 0
     assert pos.tp3_contracts == 0   # unaffected -- must stay at the Position default
     assert pos.tp3 == 0.0           # unaffected -- must stay at the Position default
+
+
+# ── Task 4: TP2→TP3 transition, fill routing, timeout guard ──────────────────
+
+def test_trend_continuation_full_lifecycle_tp1_tp2_tp3_closes_cleanly():
+    """Full lifecycle: on_entry -> TP1 fill -> price crosses TP2 -> TP2 fill
+    -> price never needs to cross TP3 explicitly since the TP2 fill itself
+    places the TP3 limit order -> TP3 fill. Must end with exactly one final
+    close (exit_reason='TP3'), no phantom remainder, no lingering position."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    ledger = MagicMock()
+    ledger.record_entry = MagicMock(return_value=99001)
+    tm.set_research_ledger(ledger)
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=88.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    # stop_distance = |100000 - 98000| = 2000 (1R). tp1=1.0R=102000, tp2=1.5R=103000,
+    # tp3 (computed fresh by on_entry, not passed in) = 2.0R = 104000 -- all
+    # internally consistent with the same 2000-point R used throughout.
+    sized = SizedSignal(signal=sig, contracts=20, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=102_000.0, tp2=103_000.0,
+                         risk_dollars=50.0, notional_usd=20_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=20, entry_price=100_000.0,
+                   stop=98_000.0, tp1=102_000.0, tp2=103_000.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+    assert pos.tp1_contracts == 7 and pos.tp2_contracts == 7 and pos.tp3_contracts == 6
+    assert pos.tp3 == pytest.approx(104_000.0)
+
+    # TP1 fills.
+    asyncio.run(tm.on_fill(pos.tp1_order_id, 102_000.0))
+    assert pos.fsm_state == 1  # TP1_HIT
+
+    # Price crosses TP2 -- TP2 limit order gets placed (simulated via update_trail).
+    asyncio.run(tm.update_trail(103_200.0, features=f))
+    assert pos.tp2_order_id is not None
+    assert pos.fsm_state == 3  # TP2_RESTING
+
+    # TP2 fills -- must place the TP3 order and move to TP3_RESTING, not RUNNER.
+    asyncio.run(tm.on_fill(pos.tp2_order_id, 103_000.0))
+    assert pos.fsm_state == 5  # TP3_RESTING
+    assert pos.tp3_order_id is not None
+    assert pos.contracts == 6  # only the tp3 remainder is left open
+
+    # TP3 fills -- full close.
+    asyncio.run(tm.on_fill(pos.tp3_order_id, 104_000.0))
+
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+    # 3 TradeStats records total: TP1 partial, TP2 partial, TP3 final close.
+    assert pt.record_trade.call_count == 3
+    final_stats = pt.record_trade.call_args_list[-1][0][0]
+    assert final_stats.exit_reason == "TP3"
+    ledger.record_exit.assert_called_once()
+    assert ledger.record_exit.call_args.kwargs["exit_reason"] == "TP3"
+
+
+def test_compression_breakout_tp2_to_runner_unaffected():
+    """Regression guard: a compression_breakout-shaped position (no
+    strategy_id override applies -- goes through the plain ExitManager or
+    legacy path) must still transition TP2_RESTING -> RUNNER exactly as
+    before, with tp3_contracts staying 0 and TP3_RESTING never entered."""
+    from trade_manager import TradeManager, ENTERED, RUNNER
+    from exit_manager import ExitManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_exit_manager(ExitManager())   # Use real exit_manager to get non-zero runner
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=92.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="compression_breakout")
+    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=100_300.0, tp2=100_600.0,
+                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
+                   stop=98_000.0, tp1=100_300.0, tp2=100_600.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+    assert pos.tp3_contracts == 0   # no trend_continuation override applies
+    assert pos.runner_contracts > 0  # exit_manager creates a non-zero runner
+
+    asyncio.run(tm.on_fill(pos.tp1_order_id, 100_300.0))
+    asyncio.run(tm.update_trail(100_700.0, features=f))
+    assert pos.fsm_state == 3  # TP2_RESTING
+    asyncio.run(tm.on_fill(pos.tp2_order_id, 100_600.0))
+
+    assert pos.fsm_state == RUNNER   # NOT TP3_RESTING
+    assert pos.tp3_order_id is None
+
+
+def test_tp3_resting_timeout_places_protective_stop():
+    """Mirrors the existing TP2_RESTING timeout test exactly: if the TP3
+    limit order sits unfilled >30s, cancel it and place a protective stop
+    for the full remaining position."""
+    from trade_manager import TradeManager, TP3_RESTING
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    pos = Position(direction="long", contracts=6, entry_price=100_000.0,
+                   stop=101_500.0, tp1=101_000.0, tp2=101_500.0,
+                   fsm_state=TP3_RESTING, opened_at=0.0)
+    pos.tp3 = 104_000.0
+    pos.tp3_order_id = "tp3-id"
+    pos.tp3_resting_since = time.monotonic() - 31.0   # 31s ago -- over the 30s threshold
+    tm.open_position = pos
+
+    asyncio.run(tm.update_trail(101_800.0))
+
+    exec_eng.cancel.assert_any_call("tp3-id")
+    assert pos.tp3_order_id is None
+    assert pos.stop_order_id is not None
+    assert exec_eng.place_limit.call_args.args[2] == 6  # stop covers all remaining contracts
