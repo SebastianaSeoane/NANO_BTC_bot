@@ -876,12 +876,26 @@ def test_trend_scalp_tp1_fill_fully_closes_no_phantom_remainder():
     Full lifecycle: on_entry() with a trend_scalp signal, then the TP1 order
     actually filling via on_fill(). Must fully close with a single PnL record
     and no second stop order for the nonexistent remainder.
+
+    Also a regression guard for the code-review gap found in re-review of
+    commit 52bf39c: the original fix's short-circuit only set
+    open_position=None and returned -- it never routed through
+    _close_position, so it silently skipped the research-ledger exit row,
+    the structured log, and the exit_mgr hooks. Every trend_scalp trade was
+    writing a ledger "entry" row with no matching "exit" row. This test
+    wires up a mock ResearchLedger and asserts record_exit fires exactly
+    once, alongside record_trade firing exactly once (not twice -- the
+    regression guard against double-counting PnL by recording both a
+    tp1_stats slice AND the full _close_position stats).
     """
     from trade_manager import TradeManager, ENTERED
     exec_eng = _make_exec()
     tm = TradeManager(object(), exec_eng, asyncio.Queue())
     pt = MagicMock()
     tm.set_performance_tracker(pt)
+    ledger = MagicMock()
+    ledger.record_entry = MagicMock(return_value=12345)   # nonzero trade_id, like the real ResearchLedger
+    tm.set_research_ledger(ledger)
 
     f = _feature()
     r = _regime()
@@ -898,6 +912,8 @@ def test_trend_scalp_tp1_fill_fully_closes_no_phantom_remainder():
 
     asyncio.run(tm.on_entry(sized, pos))
     assert pos.tp1_contracts == 10   # sanity: 100%-at-TP1 sizing is in effect
+    assert pos.ledger_trade_id == 12345   # on_entry() wired the mock ledger's entry id onto pos
+    assert pos.ledger_trade_id > 0        # guard in _close_position that gates record_exit
 
     # place_limit has been called twice so far: the initial stop and TP1
     # placement at entry. Simulate the TP1 order actually filling.
@@ -912,11 +928,22 @@ def test_trend_scalp_tp1_fill_fully_closes_no_phantom_remainder():
     assert exec_eng.open_position is None
 
     # Exactly one TradeStats record for the whole position -- not a second,
-    # spurious one from routing the phantom contract through TP2 as well.
+    # spurious one from routing the phantom contract through TP2 as well,
+    # and not zero either (regression guard: _close_position must still
+    # record it once now that the tp1_stats slice is no longer built here).
     pt.record_trade.assert_called_once()
     stats = pt.record_trade.call_args[0][0]
     assert stats.contracts == 10
     assert stats.exit_reason == "TP1"
+
+    # The research ledger's matching "exit" row must now be written -- this
+    # is the gap: previously the short-circuit never reached _close_position,
+    # so record_exit was never called and the ledger's "entry" row for this
+    # trade had no matching "exit" row, forever.
+    ledger.record_exit.assert_called_once()
+    exit_kwargs = ledger.record_exit.call_args.kwargs
+    assert exit_kwargs["trade_id"] == 12345
+    assert exit_kwargs["exit_reason"] == "TP1"
 
 
 def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():

@@ -216,6 +216,20 @@ class TradeManager:
         tp1_ct        = pos.tp1_contracts if pos.tp1_contracts > 0 else max(1, pos.contracts // 2)
         raw_remaining = pos.contracts - tp1_ct
 
+        if raw_remaining <= 0:
+            # TP1 consumed the entire position (e.g. trend_scalp's 100%-at-target
+            # sizing) -- there is no remainder to trail or place a stop for, so this
+            # is really a full position close, not a partial TP1 slice. Delegate to
+            # _close_position so it gets the same PnL/MFE-MAE analytics, research
+            # ledger exit row, structured log entry, and exit_mgr hooks that every
+            # other close path gets -- recording a standalone tp1_stats slice here
+            # would both double-count (since _close_position also computes the full
+            # position's PnL from pos.contracts, which equals tp1_ct in this branch)
+            # and silently skip the ledger/structured-log/exit_mgr side effects.
+            pos.stop_order_id = None  # already cancelled above; avoid a second cancel attempt
+            await self._close_position(pos, fill_price, ENTERED, exit_reason_override="TP1")
+            return
+
         pnl_per  = (fill_price - pos.entry_price if pos.direction == "long"
                     else pos.entry_price - fill_price)
         tp1_fees = self._round_trip_fees(pos.entry_price, fill_price, tp1_ct)
@@ -251,20 +265,6 @@ class TradeManager:
         )
         if self._performance_tracker is not None:
             self._performance_tracker.record_trade(tp1_stats)
-
-        if raw_remaining <= 0:
-            # TP1 consumed the entire position (e.g. trend_scalp's 100%-at-target
-            # sizing) -- there is no remainder to trail or place a stop for.
-            # tp1_stats above already recorded the full position's exit; finish
-            # closing out state here instead of placing a phantom stop order for
-            # a position that no longer exists.
-            self.open_position = None
-            self._exec.open_position = None
-            await self._metrics.put({
-                "event": "tp1_full_close", "fsm_state": ENTERED, "ts": time.time(),
-                "pnl": tp1_pnl, "contracts_closed": tp1_ct,
-            })
-            return
 
         remaining = raw_remaining
 
