@@ -49,10 +49,12 @@ For simulated TP1 hits, position is split:
 
 BE exit level for 40-contract BIT positions (updated 2026-07-17: exit_manager.
 breakeven_stop() now charges fee_pct on BOTH legs of the round trip, not one —
-see the breakeven fee-calibration fix):
+see the breakeven fee-calibration fix. Updated again same day: fee_pct
+corrected from 0.0002/0.02% to 0.00122/0.122%, verified against a live
+Coinbase order form — the old rate was never verified and was 6.1x too low):
   BE stop is placed at entry ± (2 × fee_pct × entry + offset_ticks × tick_size)
-  ≈ entry ± (2 × 0.0002 × 64000 + 2.0 × 5.0) = entry ± 35.6 pts
-  be_exit_r ≈ 35.6 / stop_dist
+  ≈ entry ± (2 × 0.00122 × 64000 + 2.0 × 5.0) = entry ± 166.16 pts
+  be_exit_r ≈ 166.16 / stop_dist
 
 ASSUMPTIONS (document honestly, don't pretend these are exact)
   1. Price path between known MFE and exit is linear/monotone
@@ -68,22 +70,31 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import sys
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+# Support running as a script (python exit_sim/exit_simulator.py) as well as
+# being imported by tests that already put the project root on sys.path.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from instrument import BIT_INSTRUMENT
+
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-_CV             = 0.01    # contract value (1 contract = 0.01 BTC)
-_FEE_PCT        = 0.0002  # BIT_INSTRUMENT.fee_taker_pct — round-trip taker fee
+_CV             = BIT_INSTRUMENT.contract_size  # BTC per contract
+_FEE_PCT        = BIT_INSTRUMENT.fee_taker_pct  # read live instead of a copy that can go stale
 _TP1_PCT        = 0.20    # fraction of position closed at TP1
 _RUNNER_PCT     = 1.0 - _TP1_PCT
 _TP1_ATR_MULT   = 1.5     # current (baseline) TP1 target multiplier
 _TP2_ATR_MULT   = 3.0     # current TP2 target multiplier
-_BE_OFFSET_PTS  = 35.6    # breakeven stop offset from entry (2x fee + 2-tick buffer;
-                          # updated 2026-07-17 for the round-trip fee calibration fix)
+# Breakeven stop offset from entry: 2x round-trip fee (at a representative
+# ~$64,000 BTC price) + a 2-tick buffer. Recomputed from the live fee rate
+# rather than hardcoded so this can't silently drift from production again.
+_BE_OFFSET_PTS  = 2 * _FEE_PCT * 64_000.0 + 2.0 * 5.0
 
 # Per-regime parameters
 _REGIME_PARAMS = {

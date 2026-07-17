@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "exi
 
 from exit_simulator import (
     load_positions, simulate_baseline, simulate_exp_a,
-    simulate_exp_c, simulate_exp_d, compute_stats, _leg_fee,
+    simulate_exp_c, simulate_exp_d, compute_stats, _leg_fee, _FEE_PCT,
 )
 
 _TRADES_PATH = os.path.join(os.path.dirname(__file__), "fixtures", "trades_snapshot_45.jsonl")
@@ -144,17 +144,25 @@ def test_exp_d_time_exits_3_full_stops(positions):
     assert result_map["P05"].changed is False
 
 
-def test_exp_d_improves_total_r_most(positions):
-    """Exp D (60-min) achieves the largest total R improvement over all experiments."""
+def test_exp_b_improves_total_r_most(positions):
+    """Exp B (TP1@0.75x ATR) achieves the largest total R improvement over
+    all experiments -- ranking updated 2026-07-17 after correcting
+    fee_taker_pct (0.0002 -> 0.00122). The old, too-low fee understated
+    _BE_OFFSET_PTS (the runner's simulated exit level after a BE-stop event),
+    which had inflated Exp D's (60-min time exit) apparent advantage; Exp D
+    was the best performer under the old, wrong fee and is now second-best.
+    This is a real re-ranking caused by more honest costs, not a test-only
+    change: baseline=-8.340, Exp A(1.0)=-6.644, Exp B(0.75)=-4.693,
+    Exp C=-17.372, Exp D(60min)=-6.105."""
     baseline   = sum(simulate_baseline(positions))
     exp_a_r    = sum(r.simulated_r for r in simulate_exp_a(positions, 1.0))
     exp_b_r    = sum(r.simulated_r for r in simulate_exp_a(positions, 0.75))
     exp_c_r    = sum(r.simulated_r for r in simulate_exp_c(positions))
     exp_d_r    = sum(r.simulated_r for r in simulate_exp_d(positions, 60.0))
-    assert exp_d_r > exp_a_r
-    assert exp_d_r > exp_b_r
-    assert exp_d_r > exp_c_r
-    assert exp_d_r > baseline
+    assert exp_b_r > exp_a_r
+    assert exp_b_r > exp_d_r
+    assert exp_b_r > exp_c_r
+    assert exp_b_r > baseline
 
 
 def test_exp_d_still_negative_at_n35_with_corrected_grouping():
@@ -190,9 +198,10 @@ def test_leg_fee_uses_logged_fees_field_when_present():
 def test_leg_fee_reconstructs_when_fees_field_absent():
     """Legacy records (pre-fee-modeling) have no 'fees' key — reconstruct the
     round-trip fee using the same formula production uses: (entry+exit) ×
-    contracts × 0.01 × 0.0002."""
+    contracts × 0.01 × fee_taker_pct (read live from BIT_INSTRUMENT, not a
+    hardcoded copy)."""
     record = {"entry": 100_000.0, "exit": 99_700.0, "contracts": 5}
-    expected = (100_000.0 + 99_700.0) * 5 * 0.01 * 0.0002
+    expected = (100_000.0 + 99_700.0) * 5 * 0.01 * _FEE_PCT
     assert abs(_leg_fee(record) - expected) < 1e-9
 
 
@@ -236,14 +245,15 @@ def test_fee_adjusted_totals_are_lower_than_gross():
     baseline_r = simulate_baseline(positions)
     baseline_r_fee_adj = [p.corrected_r - p.fee_r for p in positions]
     assert sum(baseline_r_fee_adj) < sum(baseline_r)
-    assert abs(sum(baseline_r_fee_adj) - (-13.9646)) < 0.01
+    # Updated 2026-07-17: fee_taker_pct corrected 0.0002 -> 0.00122 (verified
+    # against a live Coinbase order form; the old rate was 6.1x too low).
+    assert abs(sum(baseline_r_fee_adj) - (-42.1322)) < 0.01
 
     exp_b_result = simulate_exp_a(positions, new_tp1_atr_mult=0.75)
     exp_b_r = [r.simulated_r for r in exp_b_result]
     exp_b_r_fee_adj = [r.simulated_r - p.fee_r for r, p in zip(exp_b_result, positions)]
     assert sum(exp_b_r_fee_adj) < sum(exp_b_r)
-    # Updated 2026-07-17: _BE_OFFSET_PTS 22.8 -> 35.6 (round-trip fee calibration fix)
-    assert abs(sum(exp_b_r_fee_adj) - (-12.6856)) < 0.01
+    assert abs(sum(exp_b_r_fee_adj) - (-38.4852)) < 0.01
 
 
 def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
@@ -258,9 +268,11 @@ def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
     this holds for ANY dataset, not just this one. What IS dataset-specific
     is whether the underlying improvement itself is real/robust (see the
     "THIN" verdict in print_fee_comparison) — that part legitimately
-    depends on this sample. (Delta updated 2026-07-17 from +1.046R to
-    +1.279R after correcting _BE_OFFSET_PTS for the round-trip fee fix —
-    the fee-invariance property itself is unaffected.)
+    depends on this sample. (Delta updated 2026-07-17 twice: first from
+    +1.046R to +1.279R after correcting _BE_OFFSET_PTS for the round-trip
+    fee fix, then to +3.647R after correcting fee_taker_pct itself from
+    0.0002/0.02% to 0.00122/0.122% — the fee-invariance property itself is
+    unaffected by either correction.)
     """
     positions = load_positions("tests/fixtures/trades_snapshot_45.jsonl")
     baseline_r = simulate_baseline(positions)
@@ -273,8 +285,8 @@ def test_exp_b_improvement_over_baseline_is_unchanged_by_fees():
     delta_gross = sum(exp_b_r) - sum(baseline_r)
     delta_fee_adj = sum(exp_b_r_fee_adj) - sum(baseline_r_fee_adj)
 
-    assert abs(delta_gross - 1.279) < 0.01
-    assert abs(delta_fee_adj - 1.279) < 0.01
+    assert abs(delta_gross - 3.647) < 0.01
+    assert abs(delta_fee_adj - 3.647) < 0.01
     assert delta_fee_adj > 0, (
         "VERDICT: if this fails, the TP1-at-0.75x-ATR improvement does NOT "
         "hold after fees — do not deploy the tp1_atr_mult change in "

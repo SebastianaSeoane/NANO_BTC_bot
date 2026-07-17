@@ -124,9 +124,27 @@ def test_all_exits_have_valid_reasons():
         )
 
 
-def test_all_slippages_are_zero():
-    """Paper trading should produce zero slippage (fills at limit price)."""
+def test_tp_and_entry_fills_have_zero_slippage():
+    """TP/entry orders are resting limit orders -- they fill at their own
+    price, never worse. Updated 2026-07-17: stops are exempted below, since
+    that day's fix made stop fills use the real (possibly worse) trade
+    print instead of assuming a perfect fill at the nominal stop price."""
     for trade in TRADES:
+        if trade.get("exit_reason") == "Stop":
+            continue
         assert trade.get("slippage_bps", 0.0) == 0.0, (
-            f"Non-zero slippage in paper trade: {trade}"
+            f"Non-zero slippage in a non-stop paper fill: {trade}"
         )
+
+
+def test_stop_fill_slippage_is_small_and_adverse():
+    """Since 2026-07-17, a stop fills at the real trade print, which can be
+    past (worse than) the nominal stop price during a fast move -- but for
+    a normal (non-crash) market it should still be a small deviation, not a
+    wild outlier. Bounds slippage_bps to a sanity ceiling rather than
+    asserting it's exactly zero."""
+    for trade in TRADES:
+        if trade.get("exit_reason") != "Stop":
+            continue
+        slippage = trade.get("slippage_bps", 0.0)
+        assert slippage < 50.0, f"Stop fill slippage implausibly large: {trade}"
