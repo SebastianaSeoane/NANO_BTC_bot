@@ -328,7 +328,11 @@ class ManualController:
     ) -> TradeStats:
         """Build a TradeStats record for a manual close so it appears in trades.jsonl."""
         now = time.time()
-        duration_s = now - pos.opened_at
+        # pos.opened_at is stamped with time.monotonic() (see trade_manager.on_entry) --
+        # every other duration_s calculation in the codebase uses monotonic() to
+        # match. Using time.time() here mixed clocks and produced a nonsensical
+        # ~1.78 billion second duration on every manually-closed trade.
+        duration_s = time.monotonic() - pos.opened_at
 
         # R-multiple: use actual contracted risk at entry (initial_stop from SizedSignal)
         sig = pos.entry_signal

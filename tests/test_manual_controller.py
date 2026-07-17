@@ -382,6 +382,31 @@ async def test_close_100_writes_to_performance_tracker(tmp_path):
     assert stats.contracts == 4
 
 
+@pytest.mark.asyncio
+async def test_close_100_duration_uses_monotonic_clock_not_wall_clock(tmp_path):
+    """Bug found in a full-platform audit 2026-07-17: _build_trade_stats computed
+    duration_s as time.time() - pos.opened_at, but pos.opened_at is always
+    stamped with time.monotonic() everywhere else in the codebase (on_entry in
+    trade_manager.py). Mixing the two clocks produced a nonsensical duration_s
+    (~1.78 billion seconds) on every manually-closed trade in the real log.
+    Pin both clocks to controlled values and assert the real, small duration."""
+    pos = _long_pos(contracts=4)
+    pos.opened_at = 1000.0   # a time.monotonic()-style timestamp
+    exec_eng = _make_exec()
+    exec_eng.open_position = pos
+    tm = _make_tm(pos)
+    pt = MagicMock()
+    ctrl = _make_ctrl(tm, exec_eng, str(tmp_path), performance_tracker=pt)
+
+    with patch("manual_controller.time.monotonic", return_value=1090.0), \
+         patch("manual_controller.time.time", return_value=1_784_400_000.0):
+        result = await ctrl.close_100_pct(mark_price=101_000.0)
+
+    assert result["ok"] is True
+    stats = pt.record_trade.call_args[0][0]
+    assert stats.duration_s == 90.0
+
+
 # ── Analytics exit reason classification ──────────────────────────────────────
 
 @pytest.mark.asyncio
