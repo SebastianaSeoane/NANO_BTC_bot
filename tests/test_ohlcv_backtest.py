@@ -188,3 +188,123 @@ def test_sim_result_to_pnl_subtracts_fees():
     gross = 0.75 * 50.0
     assert pnl < gross    # fees must reduce the gross reference-risk PnL
     assert pnl > 0        # this win is large enough to survive fees at this size
+
+
+def test_sim_result_to_pnl_uses_exact_fractional_contracts_for_fee():
+    """The fee basis must match the gross basis exactly (both computed
+    against the full risk_usd) — a floored/rounded contract count for the
+    fee would understate fees relative to what risk_usd actually implies
+    was at risk, silently distorting net PnL once stop_dist widens enough
+    that contracts drops into the single digits (the wide-stop sweep
+    investigation found this understated fees by 10-30%+ at stop_mult>=9)."""
+    from tools.ohlcv_backtest import sim_result_to_pnl, SimResult, _CV, _FEE_PCT
+    win = SimResult(entry_idx=0, direction="long", entry_price=100.0,
+                     exit_price=100.75, exit_idx=1, outcome="target", r_multiple=0.75)
+    stop_dist = 17.0   # 50 / (17 * 0.01) = 294.1176... contracts -- deliberately fractional
+    risk_usd = 50.0
+
+    pnl = sim_result_to_pnl(win, stop_dist=stop_dist, risk_usd=risk_usd)
+
+    exact_contracts = risk_usd / (stop_dist * _CV)
+    expected_fee = (win.entry_price + win.exit_price) * exact_contracts * _CV * _FEE_PCT
+    expected_gross = win.r_multiple * risk_usd
+    assert pnl == pytest.approx(expected_gross - expected_fee)
+
+
+def test_sweep_target_multiplier_returns_one_bucket_per_multiplier():
+    from tools.ohlcv_backtest import sweep_target_multiplier, BucketStats
+    bars = _volatile_bars(300)
+    result = sweep_target_multiplier(bars, [0.75, 1.0, 1.5])
+    assert set(result.keys()) == {0.75, 1.0, 1.5}
+    for stats in result.values():
+        assert isinstance(stats, BucketStats)
+        assert stats.n >= 0
+        assert stats.unresolved >= 0
+
+
+def test_sweep_target_multiplier_wider_target_never_increases_win_rate():
+    """A wider target (same stop) can only make a given entry harder to hit
+    profitably before the stop — win rate must be monotonically non-increasing
+    as the multiplier grows, on the same candidate set."""
+    from tools.ohlcv_backtest import sweep_target_multiplier
+    bars = _volatile_bars(300)
+    result = sweep_target_multiplier(bars, [0.5, 1.0, 2.0, 4.0])
+    wrs = [result[m].win_rate for m in [0.5, 1.0, 2.0, 4.0] if result[m].n > 0]
+    assert wrs == sorted(wrs, reverse=True)
+
+
+def test_sweep_target_multiplier_no_candidates_returns_empty_buckets():
+    from tools.ohlcv_backtest import sweep_target_multiplier
+    bars = _flat_bars(60)
+    result = sweep_target_multiplier(bars, [0.75, 1.5])
+    for stats in result.values():
+        assert stats.n == 0
+        assert stats.win_rate is None
+
+
+def test_sweep_stop_and_target_returns_one_bucket_per_combo():
+    from tools.ohlcv_backtest import sweep_stop_and_target, BucketStats
+    bars = _volatile_bars(300)
+    result = sweep_stop_and_target(bars, stop_mults=[1.0, 2.0], target_mults=[0.75, 1.25])
+    assert set(result.keys()) == {(1.0, 0.75), (1.0, 1.25), (2.0, 0.75), (2.0, 1.25)}
+    for stats in result.values():
+        assert isinstance(stats, BucketStats)
+        assert stats.n >= 0
+
+
+def test_sweep_stop_and_target_wider_stop_reduces_fee_share_of_pnl():
+    """Mechanistic check: for the SAME target:stop ratio, a wider stop means
+    fewer contracts for the same $50 reference risk, so total fees paid
+    across all trades must be smaller (not larger) at the wider stop_mult."""
+    from tools.ohlcv_backtest import sweep_stop_and_target
+    bars = _volatile_bars(300)
+    result = sweep_stop_and_target(bars, stop_mults=[1.0, 3.0], target_mults=[1.0])
+    narrow = result[(1.0, 1.0)]
+    wide = result[(3.0, 1.0)]
+    if narrow.n > 0 and wide.n > 0:
+        # avg_r is gross-of-fees, total_pnl is net-of-fees; the gap between
+        # (avg_r * n * 50) and total_pnl is the total fee drag for that bucket.
+        narrow_fee_drag = narrow.avg_r * narrow.n * 50.0 - narrow.total_pnl
+        wide_fee_drag = wide.avg_r * wide.n * 50.0 - wide.total_pnl
+        assert wide_fee_drag < narrow_fee_drag
+
+
+def test_sweep_stop_and_target_no_candidates_returns_empty_buckets():
+    from tools.ohlcv_backtest import sweep_stop_and_target
+    bars = _flat_bars(60)
+    result = sweep_stop_and_target(bars, stop_mults=[1.0, 2.0], target_mults=[0.75])
+    for stats in result.values():
+        assert stats.n == 0
+        assert stats.win_rate is None
+
+
+def test_sweep_stop_and_target_tail_exclusion_gives_uniform_candidate_count():
+    """Without exclusion, wider stops silently resolve fewer of the tail
+    candidates (survivorship bias — the comparison across stop_mults is on
+    different, shrinking samples). With a tail_exclusion_bars large enough
+    to cover the widest stop tested, every stop_mult must be evaluated on
+    the exact same n candidates (0 unresolved), making the comparison fair."""
+    from tools.ohlcv_backtest import sweep_stop_and_target
+    bars = _volatile_bars(500)
+    result = sweep_stop_and_target(bars, stop_mults=[1.0, 3.0], target_mults=[0.75],
+                                    tail_exclusion_bars=420)
+    n_values = {stats.n + stats.unresolved for stats in result.values()}
+    assert len(n_values) == 1   # same total candidate count fed into every combo
+    for stats in result.values():
+        assert stats.unresolved == 0   # all of them had room to resolve
+
+
+def test_sweep_stop_and_target_tail_exclusion_excludes_late_candidates():
+    from tools.ohlcv_backtest import sweep_stop_and_target, replay_features, find_candidates
+    bars = _volatile_bars(500)
+    features = replay_features(bars)
+    all_candidates = find_candidates(features)
+
+    result_no_exclusion = sweep_stop_and_target(bars, stop_mults=[1.0], target_mults=[0.75])
+    result_with_exclusion = sweep_stop_and_target(bars, stop_mults=[1.0], target_mults=[0.75],
+                                                   tail_exclusion_bars=420)
+
+    total_no_exclusion = result_no_exclusion[(1.0, 0.75)].n + result_no_exclusion[(1.0, 0.75)].unresolved
+    total_with_exclusion = result_with_exclusion[(1.0, 0.75)].n + result_with_exclusion[(1.0, 0.75)].unresolved
+    assert total_with_exclusion < total_no_exclusion
+    assert total_with_exclusion == sum(1 for i in all_candidates if i <= len(bars) - 1 - 420)

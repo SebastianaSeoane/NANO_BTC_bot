@@ -140,20 +140,35 @@ _REFERENCE_RISK_USD = 50.0   # fixed per-trade risk for comparable R-to-$ conver
                              # equity simulation (see design spec's "explicitly out of scope")
 
 
-def _round_trip_fee(entry: float, exit_: float, contracts: int) -> float:
+def _round_trip_fee(entry: float, exit_: float, contracts: float) -> float:
     return (entry + exit_) * contracts * _CV * _FEE_PCT
 
 
-def _contracts_for_risk(stop_dist: float, risk_usd: float) -> int:
+def _exact_contracts_for_risk(stop_dist: float, risk_usd: float) -> float:
+    """Exact (fractional) contracts implied by risk_usd at this stop_dist.
+
+    Deliberately NOT rounded/floored to a whole contract. Real production
+    position sizing must use whole contracts (trade_manager.py's real
+    sizing is untouched by this research tool) — but this tool's gross PnL
+    (sim_result_to_pnl) already assumes exactly risk_usd was at risk, so
+    the fee must be computed on that SAME exact basis. An integer-floored
+    contract count desyncs from that assumption once stop_dist widens
+    enough that contracts drops into the single digits, understating fees
+    by 10-30%+ relative to what risk_usd actually implies — see
+    docs/superpowers/specs/2026-07-17-ohlcv-entry-backtester-design.md's
+    follow-up notes on the wide-stop sweep investigation.
+    """
     if stop_dist <= 0:
-        return 0
-    return max(1, int(risk_usd / (stop_dist * _CV)))
+        return 0.0
+    return risk_usd / (stop_dist * _CV)
 
 
 def sim_result_to_pnl(result: SimResult, stop_dist: float, risk_usd: float = _REFERENCE_RISK_USD) -> float:
     """Fee-adjusted USD PnL for one simulated result, using a fixed reference
-    risk per trade (see _REFERENCE_RISK_USD)."""
-    contracts = _contracts_for_risk(stop_dist, risk_usd)
+    risk per trade (see _REFERENCE_RISK_USD). Fee is computed on the exact
+    same risk_usd basis as gross PnL (see _exact_contracts_for_risk) so the
+    two never silently diverge."""
+    contracts = _exact_contracts_for_risk(stop_dist, risk_usd)
     gross = result.r_multiple * risk_usd
     fee = _round_trip_fee(result.entry_price, result.exit_price, contracts)
     return gross - fee
@@ -240,14 +255,152 @@ def print_report(result: dict) -> None:
     print()
 
 
+def sweep_target_multiplier(bars: list[Candle], multipliers: list[float]) -> dict:
+    """Re-run the TREND-ALIGNED-ONLY simulation at different target_dist
+    multipliers (target_dist = stop_dist * multiplier), holding stop_dist,
+    candidate set, and direction assignment fixed. Only the aligned side is
+    swept — the aligned-vs-counter-trend comparison in run_backtest already
+    established that trend_ema carries real signal; this isolates whether a
+    different reward:risk ratio closes the small remaining gap to
+    profitability. Returns {multiplier: BucketStats}.
+    """
+    features = replay_features(bars)
+    candidates = find_candidates(features)
+
+    results_by_mult: dict[float, BucketStats] = {}
+    for mult in multipliers:
+        aligned_results: list[SimResult] = []
+        stop_dists: list[float] = []
+        unresolved = 0
+        for idx in candidates:
+            f = features[idx]
+            bar = bars[idx]
+            stop_dist = f.atr_14 * 1.0
+            target_dist = stop_dist * mult
+            direction = "long" if bar.close > f.trend_ema else "short"
+            r = simulate_from_bar(bars, idx, direction, bar.close, stop_dist, target_dist)
+            if r is None:
+                unresolved += 1
+            else:
+                aligned_results.append(r)
+                stop_dists.append(stop_dist)
+        results_by_mult[mult] = _bucket_stats(aligned_results, stop_dists, unresolved)
+    return results_by_mult
+
+
+def sweep_stop_and_target(
+    bars: list[Candle],
+    stop_mults: list[float],
+    target_mults: list[float],
+    tail_exclusion_bars: int = 0,
+) -> dict:
+    """Re-run the TREND-ALIGNED-ONLY simulation across a grid of (stop_mult,
+    target_mult) combinations. stop_dist = atr_14 * stop_mult (stop_mult=1.0
+    is the current production value); target_dist = stop_dist * target_mult.
+
+    Rationale: fee drag as a fraction of the fixed $50 reference risk is
+    proportional to 1/stop_dist (fee = 2*price*contracts*CV*fee_pct, and
+    contracts = risk_usd/(stop_dist*CV), so fee/risk_usd = 2*price*fee_pct/
+    stop_dist — independent of risk_usd itself). Widening the stop reduces
+    fee drag mechanically; this sweep tests whether that reduction, combined
+    with trend-alignment's real signal, produces genuine net PnL, or whether
+    real price-path behavior at wider stops erodes the win rate too much to
+    compensate.
+
+    tail_exclusion_bars: candidates within this many bars of the end of the
+    dataset are dropped BEFORE the sweep runs, uniformly across every
+    (stop_mult, target_mult) combo. Without this, wider stops take longer to
+    resolve and silently lose more late-dataset candidates to "unresolved"
+    than narrower stops do — a differential survivorship bias that makes
+    different rows of the sweep non-comparable (each is averaged over a
+    different, shrinking sample). Set this to comfortably exceed the
+    slowest resolution time you expect at the widest stop_mult tested (see
+    docs/superpowers/specs/2026-07-17-ohlcv-entry-backtester-design.md's
+    follow-up notes) so every combo is evaluated on the exact same
+    candidate set with (ideally) zero unresolved trades.
+
+    Returns {(stop_mult, target_mult): BucketStats}.
+    """
+    features = replay_features(bars)
+    all_candidates = find_candidates(features)
+    cutoff = len(bars) - 1 - tail_exclusion_bars
+    candidates = [i for i in all_candidates if i <= cutoff]
+
+    results: dict[tuple[float, float], BucketStats] = {}
+    for stop_mult in stop_mults:
+        for target_mult in target_mults:
+            aligned_results: list[SimResult] = []
+            stop_dists: list[float] = []
+            unresolved = 0
+            for idx in candidates:
+                f = features[idx]
+                bar = bars[idx]
+                stop_dist = f.atr_14 * stop_mult
+                target_dist = stop_dist * target_mult
+                direction = "long" if bar.close > f.trend_ema else "short"
+                r = simulate_from_bar(bars, idx, direction, bar.close, stop_dist, target_dist)
+                if r is None:
+                    unresolved += 1
+                else:
+                    aligned_results.append(r)
+                    stop_dists.append(stop_dist)
+            results[(stop_mult, target_mult)] = _bucket_stats(aligned_results, stop_dists, unresolved)
+    return results
+
+
+def print_grid_report(results: dict) -> None:
+    print("\n" + "=" * 78)
+    print("STOP x TARGET GRID SWEEP — trend-aligned entries only")
+    print("=" * 78)
+    print(f"{'StopMult':>9} {'TgtMult':>8} {'n':>6} {'WinRate':>9} {'AvgR':>8} {'TotalPnL':>14} {'Unresolved':>11}")
+    for (stop_mult, target_mult) in sorted(results.keys()):
+        s = results[(stop_mult, target_mult)]
+        wr = f"{s.win_rate:.1f}%" if s.win_rate is not None else "n/a"
+        print(f"{stop_mult:9.2f} {target_mult:8.2f} {s.n:6d} {wr:>9} {s.avg_r:+8.3f} "
+              f"${s.total_pnl:>+12.2f} {s.unresolved:>11d}")
+    print()
+
+
+def print_sweep_report(results_by_mult: dict) -> None:
+    print("\n" + "=" * 70)
+    print("TARGET-MULTIPLIER SWEEP — trend-aligned entries only")
+    print("=" * 70)
+    print(f"{'Mult':>6} {'n':>6} {'WinRate':>9} {'AvgR':>8} {'TotalPnL':>14} {'Unresolved':>11}")
+    for mult in sorted(results_by_mult.keys()):
+        s = results_by_mult[mult]
+        wr = f"{s.win_rate:.1f}%" if s.win_rate is not None else "n/a"
+        print(f"{mult:6.2f} {s.n:6d} {wr:>9} {s.avg_r:+8.3f} ${s.total_pnl:>+12.2f} {s.unresolved:>11d}")
+    print()
+
+
 if __name__ == "__main__":
     from market_data import aggregate_1m_to_3m
     from tools.historical_data import load_cached_candles, _default_cache_path
 
-    symbol = sys.argv[1] if len(sys.argv) > 1 else "BIT-31JUL26-CDE"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    symbol = args[0] if args else "BIT-31JUL26-CDE"
+
     cache_path = _default_cache_path(symbol)
     candles_1m = load_cached_candles(cache_path)
     bars_3m = aggregate_1m_to_3m(candles_1m)
     print(f"Loaded {len(candles_1m)} 1-min candles -> {len(bars_3m)} 3-min bars")
-    result = run_backtest(bars_3m)
-    print_report(result)
+
+    if "--sweep-grid" in sys.argv:
+        raw_stop = sys.argv[sys.argv.index("--sweep-grid") + 1]
+        raw_target = sys.argv[sys.argv.index("--sweep-grid") + 2]
+        stop_mults = [float(x) for x in raw_stop.split(",")]
+        target_mults = [float(x) for x in raw_target.split(",")]
+        tail_exclusion = 0
+        if "--tail-exclusion" in sys.argv:
+            tail_exclusion = int(sys.argv[sys.argv.index("--tail-exclusion") + 1])
+        grid_result = sweep_stop_and_target(bars_3m, stop_mults, target_mults,
+                                             tail_exclusion_bars=tail_exclusion)
+        print_grid_report(grid_result)
+    elif "--sweep-target" in sys.argv:
+        raw = sys.argv[sys.argv.index("--sweep-target") + 1]
+        multipliers = [float(x) for x in raw.split(",")]
+        sweep_result = sweep_target_multiplier(bars_3m, multipliers)
+        print_sweep_report(sweep_result)
+    else:
+        result = run_backtest(bars_3m)
+        print_report(result)
