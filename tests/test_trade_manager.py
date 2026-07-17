@@ -834,3 +834,63 @@ def test_tp1_and_stop_close_share_same_position_id():
 
     assert len(recorded) == 2
     assert recorded[0].position_id == recorded[1].position_id != 0
+
+
+def test_trend_scalp_entry_forces_full_tp1_no_tp2_no_runner():
+    """strategy_id=='trend_scalp' must get 100% of contracts at TP1, 0% at
+    TP2, 0% runner -- bypassing the momentum-score lookup entirely, since
+    the shared MomentumScalingConfig cannot express this without affecting
+    trend_continuation/compression_breakout too."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=70.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_scalp")
+    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
+                   stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    assert pos.tp1_contracts == 10
+    assert pos.tp2_contracts == 0
+    assert pos.runner_contracts == 0
+
+
+def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
+    """Regression guard: any OTHER strategy_id must be completely
+    unaffected by the trend_scalp override -- still uses the existing
+    ExitManager.compute_scale()/momentum_score() path."""
+    from trade_manager import TradeManager, ENTERED
+    from exit_manager import ExitManager
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    tm.set_exit_manager(ExitManager())
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=92.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="trend_continuation")
+    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
+                   stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+
+    # Must NOT be forced to 10/0/0 -- must come from the real momentum-score
+    # scale computation (invariant: the three always sum to total contracts).
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.runner_contracts == 10
+    assert not (pos.tp1_contracts == 10 and pos.tp2_contracts == 0 and pos.runner_contracts == 0)

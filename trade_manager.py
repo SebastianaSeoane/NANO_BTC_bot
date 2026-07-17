@@ -120,8 +120,14 @@ class TradeManager:
         direction = pos.direction
         close_dir = "short" if direction == "long" else "long"
 
-        # Determine scale: adaptive (ExitManager) or legacy 50/50
-        if self._exit_mgr is not None:
+        # Determine scale: trend_scalp override (100% TP1, no TP2/runner --
+        # see docs/superpowers/specs/2026-07-17-trend-scalp-experiment-design.md
+        # for why the shared MomentumScalingConfig can't express this per-strategy),
+        # else adaptive (ExitManager), else legacy 50/50.
+        if sized.signal.strategy_id == "trend_scalp":
+            tp1_ct, tp2_ct, runner_ct = pos.contracts, 0, 0
+            pos.momentum_score_at_entry = 0.0
+        elif self._exit_mgr is not None:
             tp1_ct, tp2_ct, runner_ct = self._exit_mgr.compute_scale(
                 pos.contracts, features, direction
             )
