@@ -222,8 +222,12 @@ async def main() -> None:
     signal_engine = SignalEngine(config, has_funding=instrument.has_funding)
     compression_strategy = CompressionBreakoutStrategy(has_funding=instrument.has_funding)
     trend_strategy       = TrendContinuationStrategy()
-    trend_scalp_strategy = TrendScalpStrategy()
-    strategy_router      = StrategyRouter([compression_strategy, trend_strategy, trend_scalp_strategy])
+    trend_scalp_strategy = TrendScalpStrategy()  # noqa: F841 -- paused, see strategy_router line below
+    # trend_scalp paused 2026-07-17: its ~1h time-exit + 5-min re-entry cadence was
+    # monopolizing the bot's single open-position slot, preventing trend_continuation
+    # (the strategy this session's fixed 2:1 R:R work targets) from ever trading.
+    # Re-add trend_scalp_strategy to this list to resume its forward test.
+    strategy_router      = StrategyRouter([compression_strategy, trend_strategy])
     risk_manager = RiskManager(config, instrument)
     performance_tracker = PerformanceTracker(log_dir=config.LOG_DIR)
     portfolio_monitor = PortfolioMonitor(config)

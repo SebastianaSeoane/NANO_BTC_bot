@@ -563,16 +563,18 @@ def test_trend_ema_progress_empty_bucket_has_none_win_rate():
 
 # ── TrendScalpStrategy registration ───────────────────────────────────────────
 
-def test_trend_scalp_strategy_registered_in_router():
-    """TrendScalpStrategy must be imported and passed into StrategyRouter
-    alongside the existing two strategies."""
+def test_trend_scalp_strategy_instantiated_but_paused_in_router():
+    """TrendScalpStrategy stays imported and instantiated (ready to resume) but
+    is deliberately excluded from the router: paused 2026-07-17 because its
+    ~1h time-exit + near-immediate re-entry cadence was monopolizing the bot's
+    single open-position slot, preventing trend_continuation from trading."""
     src = _get_main_source()
     assert "from trend_scalp import TrendScalpStrategy" in src
     assert "TrendScalpStrategy()" in src
     assert "trend_scalp_strategy" in src
-    # The router construction line itself must include all three strategy variables
+    # The router construction line must include the two active strategies only.
     router_line = [l for l in src.splitlines() if "StrategyRouter([" in l]
     assert len(router_line) == 1
     assert "compression_strategy" in router_line[0]
     assert "trend_strategy" in router_line[0]
-    assert "trend_scalp_strategy" in router_line[0]
+    assert "trend_scalp_strategy" not in router_line[0]
