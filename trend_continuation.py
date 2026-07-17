@@ -22,6 +22,15 @@ _MIN_ATR_PCT       = 35.0   # volatility must be present (not a dead market)
 _MIN_VOLUME_PCT    = 50.0   # above-average volume required
 _MIN_AGGRESSION    = 0.60   # buy (or sell) pct threshold
 _SCORE_THRESHOLD   = 80.0   # raised from 70: 70-80 bucket was -3.06R on 12 trades
+# Independently re-verified 2026-07-17 against the current 39-position dataset:
+# score 70-80 (11 trades) = -$304.57 net, confirming the original claim. But
+# score >= 80 (13 trades) is STILL -$305.46 net (46% win rate) — raising the
+# floor removed the worst bucket without making the survivors profitable.
+# entry_score has ~zero linear correlation with outcome (r=-0.03, n=39).
+# Conclusion: this threshold is a real, justified exclusion — not sufficient
+# on its own. The score components measure "is momentum happening now", not
+# "will it follow through" — a higher-timeframe trend-alignment filter is
+# under evaluation as a complementary signal (see project analysis notes).
 
 
 def _tanh_norm(value: float, sigma: float) -> float:
