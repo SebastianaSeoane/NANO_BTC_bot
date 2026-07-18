@@ -197,15 +197,26 @@ def test_rank_survivors_excludes_failed_candidates():
     assert rank_survivors([failed]) == []
 
 
-# ── Real-data sanity check (reproduces an already-established result) ────
+# ── Real-data sanity checks ──────────────────────────────────────────────
 
-def test_validate_candidate_reproduces_known_trend_scalp_result():
-    """Sanity check: the general-purpose engine, given the exact same gate
-    thresholds/stop/target this session already backtested by hand earlier
-    (bandwidth>=50, atr>=35, volume>=50, stop=18xATR, target=0.18xstop),
-    must reproduce a comparable result (n~580-600, ~90%+ win rate, small
-    positive expectancy, walk-forward FAILS) -- not an exact match (minor
-    warm-up/guard-clause differences are expected), but the same shape."""
+def test_validate_candidate_enforces_one_position_at_a_time():
+    """Critical regression test, found via this session's own audit: a
+    filter condition can stay true for hundreds of CONSECUTIVE bars during
+    one sustained price move. Counting every one of those bars as an
+    independent candidate is pseudo-replication -- they are the same
+    underlying move sampled at high frequency, not independent trades, and
+    the live bot could never take them all (risk.py rejects new entries
+    while a position is open). An earlier version of this engine did not
+    enforce this and produced a headline result of 537 "validated"
+    strategies at 98-100% win rates -- a comprehensive false positive.
+
+    For trend_scalp's actual real-world zone (stop=18x ATR), resolving a
+    single trade needs up to ~3,800 bars of runway (documented in
+    tools/ohlcv_backtest.py). With only 6,318 bars of history, once
+    one-position-at-a-time is enforced, only a HANDFUL of genuinely
+    independent trades of this width can exist in the entire dataset --
+    nowhere near enough to conclude anything, which is the honest, if
+    sobering, finding this test locks in."""
     from market_data import aggregate_1m_to_3m
     from tools.historical_data import load_cached_candles, _default_cache_path
     from tools.discovery_filters import bandwidth_percentile_above, volume_percentile_above
@@ -226,9 +237,39 @@ def test_validate_candidate_reproduces_known_trend_scalp_result():
         direction_mode="trend_following", stop_atr_mult=18.0, target_mult=0.18,
     )
     result = validate_candidate(bars, candidate, min_n=20, tail_exclusion_bars=3800)
-    assert 500 <= result.n <= 650
-    assert result.win_rate > 0.85
-    assert result.expectancy > 0
-    # This is the key, previously-hand-discovered finding: it fails walk-forward.
+    # A handful of trades at most -- not the ~590 an unfixed, overlapping-
+    # candidate methodology would report for this same stop width.
+    assert result.n < 20
     assert result.passed is False
-    assert any("Walk-forward FAILED" in r for r in result.rejection_reasons)
+    assert any("Insufficient sample size" in r for r in result.rejection_reasons)
+
+
+def test_validate_candidate_tight_stop_sample_size_barely_affected_by_the_fix():
+    """A tight stop (trend_continuation's actual shape, 1x ATR) resolves
+    quickly, so one-position-at-a-time sequencing costs it very little
+    sample size -- confirming the pseudo-replication bug was specific to
+    wide, slow-resolving stops, not a blanket problem that undermines
+    every backtest result from today. trend_continuation's already-
+    established "robustly negative" finding is not affected by this fix."""
+    from market_data import aggregate_1m_to_3m
+    from tools.historical_data import load_cached_candles, _default_cache_path
+    from tools.discovery_filters import bandwidth_percentile_above, volume_percentile_above
+
+    cache_path = _default_cache_path("BIT-31JUL26-CDE")
+    candles_1m = load_cached_candles(cache_path)
+    if not candles_1m:
+        import pytest
+        pytest.skip("historical data cache not present in this environment")
+    bars = aggregate_1m_to_3m(candles_1m)
+
+    candidate = CandidateStrategy(
+        entry_filters=(
+            bandwidth_percentile_above(50.0),
+            atr_percentile_above(35.0),
+            volume_percentile_above(50.0),
+        ),
+        direction_mode="trend_following", stop_atr_mult=1.0, target_mult=1.46,
+    )
+    result = validate_candidate(bars, candidate, min_n=20, tail_exclusion_bars=0)
+    assert result.n > 300  # comparable to the pre-fix ~592, not collapsed like the wide-stop case
+    assert result.expectancy < 0  # still robustly negative, consistent with every other finding today

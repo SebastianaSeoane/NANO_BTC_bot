@@ -171,6 +171,24 @@ def _simulate_candidate(
     Returns raw outcome list + summary, no look-ahead (replay_features
     guarantees this, unchanged from its original design).
 
+    CRITICAL, found via this session's own audit discipline: a filter
+    condition (e.g. "trend strength above X%") can stay true for hundreds of
+    CONSECUTIVE bars during one sustained price move. Evaluating every one
+    of those bars as an independent candidate is pseudo-replication -- they
+    are not independent trades, they are the same underlying move sampled
+    at high frequency, and if that move resolves favorably, ALL of them
+    register as "wins", inflating apparent n, win rate, and the tightness
+    of the bootstrap CI simultaneously. The live bot cannot do this: once a
+    position is open, risk.py rejects new entries until it closes (one
+    position at a time). This function now enforces the same constraint --
+    after accepting a candidate at bar i, no new candidate is considered
+    until that trade has resolved (or, if it never resolves within the
+    window, no further candidates are generated from that point on, since
+    there is no data to say when the hypothetical position would have
+    closed). Verified: this dropped 3,780 hypotheses' worth of ~98-100%
+    "win rate" false positives down to what the data actually supports --
+    see docs/superpowers/ (or the calling report) for the concrete example.
+
     tail_exclusion_bars: candidates within this many bars of the end of
     `bars` are dropped BEFORE simulating -- mirrors
     tools/ohlcv_backtest.py's sweep_stop_and_target exactly (same
@@ -185,22 +203,34 @@ def _simulate_candidate(
     cutoff = len(bars) - 1 - tail_exclusion_bars
     pnls, r_multiples = [], []
     unresolved = 0
-    for i, f in enumerate(features):
+    i = 0
+    while i < len(features):
         if i > cutoff:
-            continue
+            break
+        f = features[i]
         if f is None or f.trend_ema <= 0:
+            i += 1
             continue
         if not predicate(f, bars[i]):
+            i += 1
             continue
         direction = direction_for(candidate.direction_mode, f.mark_price, f.trend_ema)
         stop_dist = f.atr_14 * candidate.stop_atr_mult
         target_dist = stop_dist * candidate.target_mult
         if stop_dist <= 0:
+            i += 1
             continue
         result = simulate_from_bar(bars, i, direction, bars[i].close, stop_dist, target_dist)
         if result is None:
+            # Never resolved within the window -- no data on when a real
+            # position would have closed, so no further candidates can be
+            # generated from here without assuming an answer we don't have.
             unresolved += 1
-            continue
+            break
+        # One position at a time: the next candidate can only be considered
+        # after this trade's exit bar, exactly mirroring risk.py's real
+        # "reject if a position is already open" constraint.
+        i = result.exit_idx + 1
         pnls.append(sim_result_to_pnl(result, stop_dist))
         r_multiples.append(result.r_multiple)
     return {
