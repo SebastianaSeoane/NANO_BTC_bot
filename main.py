@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import atexit
 import contextlib
 import hashlib
 import logging
@@ -43,6 +44,7 @@ from trade_manager import TradeManager, RUNNER
 from manual_controller import ManualController
 from checkpoint import CheckpointManager
 from startup_manager import StartupManager, StartupResult
+from process_lock import ProcessLock, AlreadyRunningError
 
 logging.basicConfig(
     level=logging.INFO,
@@ -197,6 +199,26 @@ def _config_hash(config) -> str:
 async def main() -> None:
     config = load_config()
     os.makedirs(config.LOG_DIR, exist_ok=True)
+
+    # ── Single-instance lock ─────────────────────────────────────────────────
+    # Must happen before any exchange/WebSocket connection, dashboard bind, or
+    # background task -- a second live instance racing this one on the same
+    # account was the root cause of a heartbeat-timeout circuit-breaker trip
+    # (2026-07-18): two concurrent WebSocket clients under one Coinbase
+    # account went silently stale rather than erroring, so the existing
+    # reconnect-on-exception path never triggered.
+    lock = ProcessLock(os.path.join(config.LOG_DIR, "main.lock"))
+    try:
+        lock.acquire()
+    except AlreadyRunningError as exc:
+        # sys.exit(1) here would raise SystemExit, which the top-level
+        # `except (KeyboardInterrupt, SystemExit): pass` handler below would
+        # silently swallow, turning this into exit code 0. Re-raise
+        # AlreadyRunningError instead so __main__ can catch it specifically
+        # and exit(1) from outside that handler.
+        logger.critical(str(exc))
+        raise
+    atexit.register(lock.release)
 
     # ── Queues ────────────────────────────────────────────────────────────────
     metrics_queue: asyncio.Queue = asyncio.Queue()
@@ -872,5 +894,7 @@ if __name__ == "__main__":
     logging.getLogger("asyncio").setLevel(logging.CRITICAL)
     try:
         asyncio.run(main())
+    except AlreadyRunningError:
+        sys.exit(1)
     except (KeyboardInterrupt, SystemExit):
         pass
