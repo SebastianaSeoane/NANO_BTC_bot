@@ -198,6 +198,7 @@ _HTML = """<!DOCTYPE html>
   .btn-danger { background: #2d1f1f; border-color: #f85149; color: #f85149; }
   .btn-danger:hover:not(:disabled) { background: #3d1a1a; }
   .override-banner { background: #1a2d55; border: 1px solid #388bfd; border-radius: 4px; padding: 5px 12px; font-size: 11px; color: #79c0ff; font-weight: 700; text-align: center; letter-spacing: .1em; margin-bottom: 6px; display: none; }
+  .disconnect-banner { background: #3d0e0e; border: 1px solid #f85149; border-radius: 4px; padding: 8px 12px; font-size: 12px; color: #ffa198; font-weight: 700; text-align: center; letter-spacing: .05em; margin-bottom: 6px; display: none; }
   .manual-box { background: #0a0e14; border: 1px solid #388bfd44; border-radius: 4px; padding: 8px 10px; margin-top: 6px; }
   .manual-info { display: flex; flex-wrap: wrap; gap: 10px; font-size: 10px; color: #c9d1d9; margin: 4px 0 8px; }
   .manual-info span { color: #8b949e; }
@@ -207,6 +208,10 @@ _HTML = """<!DOCTYPE html>
 <div id="header">
   <h1>Signal Diagnostics &amp; Shadow Trading</h1>
   <div id="status">Loading…</div>
+</div>
+
+<div id="disconnectBanner" class="disconnect-banner">
+  ⚠ BOT DISCONNECTED — no response from server. Data below is frozen, not live.
 </div>
 
 <div id="startupPanel" class="cards" style="padding-bottom:0;display:none">
@@ -485,16 +490,27 @@ function fmtPnl(n) {
   return `<span class="${cls}">${n >= 0 ? '+' : ''}${n.toFixed(2)}</span>`;
 }
 
+let lastGoodUpdate = null;
+
 async function refresh() {
   let d;
-  try { d = await (await fetch('/api/stats')).json(); } catch { return; }
+  try { d = await (await fetch('/api/stats')).json(); }
+  catch {
+    document.getElementById('disconnectBanner').style.display = 'block';
+    document.getElementById('status').textContent = lastGoodUpdate
+      ? `DISCONNECTED — last data at ${lastGoodUpdate.toLocaleTimeString()}`
+      : 'DISCONNECTED — no data received yet';
+    return;
+  }
+  document.getElementById('disconnectBanner').style.display = 'none';
+  lastGoodUpdate = new Date();
 
   const uptime = d.uptime_s || 0;
   const hh = String(Math.floor(uptime/3600)).padStart(2,'0');
   const mm = String(Math.floor((uptime%3600)/60)).padStart(2,'0');
   const ss = String(uptime%60).padStart(2,'0');
   document.getElementById('status').textContent =
-    `Uptime ${hh}:${mm}:${ss}  ·  Updated ${new Date().toLocaleTimeString()}`;
+    `Uptime ${hh}:${mm}:${ss}  ·  Updated ${lastGoodUpdate.toLocaleTimeString()}`;
 
   // Stat cards
   const acc = d.filter_counts?.accepted || 0;

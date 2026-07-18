@@ -28,7 +28,7 @@ import logging
 import os
 import sys
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -215,6 +215,14 @@ def build_observations(
     """
     raw = _load_trade_stats(trades_path)
     grouped = PerformanceTracker()._group_by_position(raw)
+    # _group_by_position sums pnl/fees across a position's legs but leaves
+    # r_multiple as the LAST leg's own partial r, not the position's total --
+    # same fix already applied in tools/institutional_audit.py's
+    # reprocess_and_group; keeping both tools' r_multiple semantics identical.
+    grouped = [
+        replace(t, r_multiple=round(t.pnl / t.risk_dollars, 4) if t.risk_dollars > 0 else 0.0)
+        for t in grouped
+    ]
     ledger_entries = _load_ledger_entries(ledger_path)
     used: set[int] = set()
 

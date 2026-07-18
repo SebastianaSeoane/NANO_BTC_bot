@@ -88,10 +88,11 @@ def _is_full_stop(trade) -> bool:
 
 
 def _is_full_win(trade) -> bool:
-    """True only for a full TP3 close (trend_continuation's fixed 2:1 R:R
-    structure) -- triggers the post-win cooldown. No strategy_id check
-    needed: only trend_continuation positions ever produce a "TP3"
-    exit_reason, the same way _is_full_stop needs no strategy check today.
+    """True only for a full TP3 close (the fixed 2:1 R:R structure shared by
+    trend_continuation and compression_breakout) -- triggers the post-win
+    cooldown. No strategy_id check needed: only those two strategies'
+    positions ever produce a "TP3" exit_reason, the same way _is_full_stop
+    needs no strategy check today.
     """
     return (
         getattr(trade, "exit_reason", "") == "TP3"

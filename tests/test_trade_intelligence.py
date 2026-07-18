@@ -210,6 +210,11 @@ def test_build_observations_groups_partial_legs_into_one_trade(tmp_path):
     assert len(obs) == 1
     assert obs[0].net_pnl == 0.0   # +2.0 + -2.0
     assert obs[0].exit_reason == "Stop"  # reflects how the position ultimately ended
+    # net_r must be recomputed from the position's TOTAL pnl (0.0/50.0 = 0.0),
+    # not left as leg2's own partial r_multiple (-0.04) from
+    # _group_by_position's last-leg-only default -- regression guard for the
+    # bug where net_r silently used only the final leg's r.
+    assert obs[0].net_r == 0.0
 
 
 def test_build_observations_enriches_from_matching_ledger_entry(tmp_path):

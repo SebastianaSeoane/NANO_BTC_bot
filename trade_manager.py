@@ -122,15 +122,16 @@ class TradeManager:
         direction = pos.direction
         close_dir = "short" if direction == "long" else "long"
 
-        # Determine scale: trend_continuation override (fixed 35/35/30 R:R
-        # structure, TP3 fully closes -- see
+        # Determine scale: fixed 35/35/30 R:R override (TP3 fully closes -- see
         # docs/superpowers/specs/2026-07-17-trend-continuation-fixed-rr-design.md),
+        # shared by trend_continuation and compression_breakout so both strategies
+        # exit identically,
         # trend_scalp override (100% TP1, no TP2/runner --
         # see docs/superpowers/specs/2026-07-17-trend-scalp-experiment-design.md
         # for why the shared MomentumScalingConfig can't express this per-strategy),
         # else adaptive (ExitManager), else legacy 50/50.
         tp3_ct = 0
-        if sized.signal.strategy_id == "trend_continuation":
+        if sized.signal.strategy_id in ("trend_continuation", "compression_breakout"):
             stop_distance = abs(pos.entry_price - sized.initial_stop)
             pos.tp3 = (pos.entry_price + stop_distance * 2.0 if direction == "long"
                        else pos.entry_price - stop_distance * 2.0)
@@ -416,15 +417,16 @@ class TradeManager:
             tp2_ct, fill_price, tp2_pnl, runner_ct,
         )
 
-    # ── TP2 partial → TP3_RESTING (trend_continuation's fixed 2:1 R:R only) ────
+    # ── TP2 partial → TP3_RESTING (fixed 2:1 R:R strategies only) ──────────────
 
     async def _transition_tp2_hit_to_tp3(self, pos: Position, fill_price: float) -> None:
         """Close tp2_contracts at TP2; place a resting limit order for the
         remaining tp3_contracts at pos.tp3 and enter TP3_RESTING (a fixed
         final target, not an open-ended runner). Only reached when
-        pos.tp3_contracts > 0 (currently only trend_continuation's fixed
-        2:1 R:R structure) -- every other strategy's TP2 fill continues
-        through the unmodified _transition_tp2_hit -> RUNNER path.
+        pos.tp3_contracts > 0 (currently trend_continuation and
+        compression_breakout's shared fixed 2:1 R:R structure) -- every
+        other strategy's TP2 fill continues through the unmodified
+        _transition_tp2_hit -> RUNNER path.
         """
         if pos.direction == "long":
             if fill_price > pos.mfe_price:
@@ -495,8 +497,8 @@ class TradeManager:
             "pnl": tp2_pnl, "contracts_closed": tp2_ct, "tp3_remaining": tp3_ct,
         })
         logger.info(
-            "TP2 partial (trend_continuation): %d contracts at %.2f  P&L=%.4f  tp3_remaining=%d resting",
-            tp2_ct, fill_price, tp2_pnl, tp3_ct,
+            "TP2 partial (%s): %d contracts at %.2f  P&L=%.4f  tp3_remaining=%d resting",
+            strategy_id, tp2_ct, fill_price, tp2_pnl, tp3_ct,
         )
 
     # ── Trail / breakeven loop (called every 1 s) ──────────────────────────────
@@ -706,8 +708,9 @@ class TradeManager:
         """Place a protective stop for ALL remaining contracts when TP3 fill
         is overdue. Mirrors _check_tp2_resting_timeout exactly (30s
         threshold) -- only reached by positions with a genuine fixed TP3
-        target (trend_continuation's fixed 2:1 R:R structure), never by
-        strategies still using the open-ended RUNNER phase.
+        target (trend_continuation/compression_breakout's shared fixed 2:1
+        R:R structure), never by strategies still using the open-ended
+        RUNNER phase.
         """
         elapsed = time.monotonic() - pos.tp3_resting_since
         if elapsed <= 30.0:
@@ -868,13 +871,19 @@ class TradeManager:
                     self._exit_mgr.record_breakeven_exit(saved)
 
         if self._ledger is not None and pos.ledger_trade_id > 0:
+            # research_ledger records ONE exit row per position (unlike TradeStats,
+            # which gets one row per leg) -- it must report the position's TOTAL
+            # pnl/R, not just this final leg's. pnl/r_multiple above are correctly
+            # per-leg for the TradeStats record built above; do not change those.
+            total_pnl = pnl + pos.cumulative_realized_pnl
+            total_r_multiple = round(total_pnl / actual_risk, 2) if actual_risk > 0 else 0.0
             self._ledger.record_exit(
                 trade_id=pos.ledger_trade_id,
                 pos=pos,
                 exit_price=exit_price,
                 exit_reason=exit_reason,
-                r_multiple=r_multiple,
-                pnl=pnl,
+                r_multiple=total_r_multiple,
+                pnl=total_pnl,
                 mfe_r=mfe_r,
                 mae_r=mae_r,
                 mfe_time_s=mfe_time_s,

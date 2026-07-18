@@ -68,8 +68,13 @@ class CompressionBreakoutStrategy(BaseStrategy):
             direction=direction,
             confidence=confidence,
             stop_distance=f.atr_14 * regime.stop_mult,
-            tp1_atr_mult=1.5,
-            tp2_atr_mult=3.0,
+            # Fixed 2:1 R:R (2026-07-18): matches trend_continuation's exit
+            # structure exactly -- TP1=1.0R, TP2=1.5R, third level (TP3=2.0R,
+            # full close, 35/35/30 split, no runner) computed in
+            # trade_manager.py's shared strategy_id-scoped override. See
+            # docs/superpowers/specs/2026-07-17-trend-continuation-fixed-rr-design.md.
+            tp1_atr_mult=1.0,
+            tp2_atr_mult=1.5,
             regime=regime,
             features=features,
             diagnostic={

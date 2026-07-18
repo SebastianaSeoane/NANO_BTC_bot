@@ -995,9 +995,13 @@ def test_trend_scalp_stop_fill_closes_cleanly():
 
 
 def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
-    """Regression guard: any OTHER strategy_id must be completely
-    unaffected by the trend_scalp override -- still uses the existing
-    ExitManager.compute_scale()/momentum_score() path."""
+    """Regression guard: any strategy_id with no dedicated override must be
+    completely unaffected by the trend_scalp override -- still uses the
+    existing ExitManager.compute_scale()/momentum_score() path. Uses a
+    synthetic strategy_id since both real non-trend_scalp strategies
+    (trend_continuation, compression_breakout) now have the shared fixed
+    35/35/30 R:R override -- see test_compression_breakout_entry_computes_*
+    below for their coverage."""
     from trade_manager import TradeManager, ENTERED
     from exit_manager import ExitManager
     exec_eng = _make_exec()
@@ -1008,7 +1012,7 @@ def test_non_trend_scalp_entry_uses_existing_momentum_lookup_unchanged():
     r = _regime()
     sig = Signal(timestamp=0.0, direction="long", score=92.0, regime=r,
                  features=f, research=None, rejection_reason=None,
-                 strategy_id="compression_breakout")
+                 strategy_id="some_future_strategy")
     sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
                          initial_stop=98_000.0, tp1=100_648.0, tp2=100_648.0,
                          risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
@@ -1286,46 +1290,106 @@ def test_trend_continuation_full_lifecycle_tp1_tp2_tp3_closes_cleanly():
     final_stats = pt.record_trade.call_args_list[-1][0][0]
     assert final_stats.exit_reason == "TP3"
     ledger.record_exit.assert_called_once()
-    assert ledger.record_exit.call_args.kwargs["exit_reason"] == "TP3"
+    exit_kwargs = ledger.record_exit.call_args.kwargs
+    assert exit_kwargs["exit_reason"] == "TP3"
+    # research_ledger writes ONE exit row per position -- its pnl/r_multiple
+    # must be the TOTAL across all three legs (TP1+TP2+TP3), not just the
+    # final TP3 leg's own partial pnl (regression guard for the bug where
+    # record_exit was called with only the final leg's pnl).
+    total_pnl_across_legs = sum(
+        call.args[0].pnl for call in pt.record_trade.call_args_list
+    )
+    assert exit_kwargs["pnl"] == pytest.approx(total_pnl_across_legs)
+    assert exit_kwargs["pnl"] > final_stats.pnl   # strictly more than just the last leg
+    actual_risk = 2000.0 * 20 * 0.01   # R=2000, initial_contracts=20, cv=0.01
+    assert exit_kwargs["r_multiple"] == pytest.approx(
+        round(total_pnl_across_legs / actual_risk, 2)
+    )
 
 
-def test_compression_breakout_tp2_to_runner_unaffected():
-    """Regression guard: a compression_breakout-shaped position (no
-    strategy_id override applies -- goes through the plain ExitManager or
-    legacy path) must still transition TP2_RESTING -> RUNNER exactly as
-    before, with tp3_contracts staying 0 and TP3_RESTING never entered."""
-    from trade_manager import TradeManager, ENTERED, RUNNER
-    from exit_manager import ExitManager
+def test_compression_breakout_entry_computes_35_35_30_split_and_tp3():
+    """2026-07-18: compression_breakout now shares trend_continuation's
+    fixed 35/35/30 R:R override exactly (same trade_manager.py branch)."""
+    from trade_manager import TradeManager, ENTERED
     exec_eng = _make_exec()
     tm = TradeManager(object(), exec_eng, asyncio.Queue())
-    tm.set_exit_manager(ExitManager())   # Use real exit_manager to get non-zero runner
-    pt = MagicMock()
-    tm.set_performance_tracker(pt)
 
     f = _feature()
     r = _regime()
     sig = Signal(timestamp=0.0, direction="long", score=92.0, regime=r,
                  features=f, research=None, rejection_reason=None,
                  strategy_id="compression_breakout")
-    sized = SizedSignal(signal=sig, contracts=10, entry_price=100_000.0,
-                         initial_stop=98_000.0, tp1=100_300.0, tp2=100_600.0,
-                         risk_dollars=50.0, notional_usd=10_000.0, leverage=1.0)
-    pos = Position(direction="long", contracts=10, entry_price=100_000.0,
-                   stop=98_000.0, tp1=100_300.0, tp2=100_600.0,
+    sized = SizedSignal(signal=sig, contracts=20, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
+                         risk_dollars=50.0, notional_usd=20_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=20, entry_price=100_000.0,
+                   stop=98_000.0, tp1=101_000.0, tp2=101_500.0,
                    fsm_state=ENTERED, opened_at=0.0)
     exec_eng.open_position = pos
 
     asyncio.run(tm.on_entry(sized, pos))
-    assert pos.tp3_contracts == 0   # no trend_continuation override applies
-    assert pos.runner_contracts > 0  # exit_manager creates a non-zero runner
 
-    asyncio.run(tm.on_fill(pos.tp1_order_id, 100_300.0))
-    asyncio.run(tm.update_trail(100_700.0, features=f))
+    # stop_distance = |100000 - 98000| = 2000; tp3 = entry + 2000*2.0 = 104000 (long)
+    assert pos.tp3 == pytest.approx(104_000.0)
+    assert pos.tp1_contracts + pos.tp2_contracts + pos.tp3_contracts == 20
+    assert pos.runner_contracts == 0
+    assert pos.tp1_contracts == 7
+    assert pos.tp2_contracts == 7
+    assert pos.tp3_contracts == 6
+
+
+def test_compression_breakout_full_lifecycle_tp1_tp2_tp3_closes_cleanly():
+    """Full lifecycle mirror of the trend_continuation equivalent: on_entry
+    -> TP1 fill -> TP2 fill (places TP3 limit) -> TP3 fill -> clean close,
+    exit_reason='TP3', no lingering position. Confirms compression_breakout
+    goes through the exact same TP3_RESTING path, not RUNNER."""
+    from trade_manager import TradeManager, ENTERED
+    exec_eng = _make_exec()
+    tm = TradeManager(object(), exec_eng, asyncio.Queue())
+    pt = MagicMock()
+    tm.set_performance_tracker(pt)
+    ledger = MagicMock()
+    ledger.record_entry = MagicMock(return_value=99001)
+    tm.set_research_ledger(ledger)
+
+    f = _feature()
+    r = _regime()
+    sig = Signal(timestamp=0.0, direction="long", score=92.0, regime=r,
+                 features=f, research=None, rejection_reason=None,
+                 strategy_id="compression_breakout")
+    sized = SizedSignal(signal=sig, contracts=20, entry_price=100_000.0,
+                         initial_stop=98_000.0, tp1=102_000.0, tp2=103_000.0,
+                         risk_dollars=50.0, notional_usd=20_000.0, leverage=1.0)
+    pos = Position(direction="long", contracts=20, entry_price=100_000.0,
+                   stop=98_000.0, tp1=102_000.0, tp2=103_000.0,
+                   fsm_state=ENTERED, opened_at=0.0)
+    exec_eng.open_position = pos
+
+    asyncio.run(tm.on_entry(sized, pos))
+    assert pos.tp1_contracts == 7 and pos.tp2_contracts == 7 and pos.tp3_contracts == 6
+    assert pos.tp3 == pytest.approx(104_000.0)
+
+    asyncio.run(tm.on_fill(pos.tp1_order_id, 102_000.0))
+    assert pos.fsm_state == 1  # TP1_HIT
+
+    asyncio.run(tm.update_trail(103_200.0, features=f))
+    assert pos.tp2_order_id is not None
     assert pos.fsm_state == 3  # TP2_RESTING
-    asyncio.run(tm.on_fill(pos.tp2_order_id, 100_600.0))
 
-    assert pos.fsm_state == RUNNER   # NOT TP3_RESTING
-    assert pos.tp3_order_id is None
+    asyncio.run(tm.on_fill(pos.tp2_order_id, 103_000.0))
+    assert pos.fsm_state == 5  # TP3_RESTING
+    assert pos.tp3_order_id is not None
+    assert pos.contracts == 6
+
+    asyncio.run(tm.on_fill(pos.tp3_order_id, 104_000.0))
+
+    assert tm.open_position is None
+    assert exec_eng.open_position is None
+    assert pt.record_trade.call_count == 3
+    final_stats = pt.record_trade.call_args_list[-1][0][0]
+    assert final_stats.exit_reason == "TP3"
+    ledger.record_exit.assert_called_once()
+    assert ledger.record_exit.call_args.kwargs["exit_reason"] == "TP3"
 
 
 def test_tp3_resting_timeout_places_protective_stop():

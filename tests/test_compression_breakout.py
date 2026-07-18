@@ -115,7 +115,9 @@ def test_stop_distance_equals_atr_times_stop_mult():
     assert abs(result.stop_distance - expected_stop) < 0.001
 
 
-def test_tp_multipliers_are_1_5_and_3_0():
+def test_tp_multipliers_match_trend_continuations_fixed_rr():
+    """2026-07-18: compression_breakout now shares trend_continuation's
+    fixed 1.0R/1.5R (TP3=2.0R computed in trade_manager.py) exit structure."""
     strat = CompressionBreakoutStrategy()
     result = strat.analyse(_features(
         bandwidth_percentile=3.0,
@@ -124,8 +126,8 @@ def test_tp_multipliers_are_1_5_and_3_0():
         funding_rate=-0.0001, open_interest_change=50_000.0,
     ))
     assert result is not None
-    assert result.tp1_atr_mult == 1.5
-    assert result.tp2_atr_mult == 3.0
+    assert result.tp1_atr_mult == 1.0
+    assert result.tp2_atr_mult == 1.5
 
 
 def test_no_funding_does_not_block_long():
