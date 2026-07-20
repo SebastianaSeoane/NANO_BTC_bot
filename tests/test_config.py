@@ -63,3 +63,32 @@ def test_feature_snapshot_has_vwap_and_poc():
     fields = {f.name for f in FeatureSnapshot.__dataclass_fields__.values()}
     assert "vwap" in fields
     assert "poc_price" in fields
+
+
+_BASE_ENV = {
+    "CDP_KEY_NAME": "organizations/abc/apiKeys/xyz",
+    "CDP_PRIVATE_KEY": "-----BEGIN EC PRIVATE KEY-----\\nfake\\n-----END EC PRIVATE KEY-----",
+}
+
+
+def test_v2_flags_default_off_when_unset():
+    """TrendContinuation V2 feature flags must default to disabled -- the
+    'all flags off reproduces V1' invariant depends on this."""
+    with patch.dict(os.environ, _BASE_ENV, clear=True):
+        import importlib, config as cfg_mod
+        importlib.reload(cfg_mod)
+        cfg = cfg_mod.load_config()
+    assert cfg.TC_V2_OFI_PERSISTENCE_ENABLED is False
+    assert cfg.TC_V2_COMPRESSION_TRANSITION_ENABLED is False
+    assert cfg.TC_V2_FEE_GATE_ENABLED is False
+
+
+def test_v2_flags_independently_settable():
+    env = dict(_BASE_ENV, TC_V2_FEE_GATE_ENABLED="true")
+    with patch.dict(os.environ, env, clear=True):
+        import importlib, config as cfg_mod
+        importlib.reload(cfg_mod)
+        cfg = cfg_mod.load_config()
+    assert cfg.TC_V2_FEE_GATE_ENABLED is True
+    assert cfg.TC_V2_OFI_PERSISTENCE_ENABLED is False
+    assert cfg.TC_V2_COMPRESSION_TRANSITION_ENABLED is False

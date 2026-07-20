@@ -34,7 +34,7 @@ from daily_snapshot import DailySnapshot
 from performance import PerformanceTracker
 from portfolio import PortfolioMonitor
 from compression_breakout import CompressionBreakoutStrategy
-from trend_continuation import TrendContinuationStrategy
+from trend_continuation import TrendContinuationStrategy, TrendContinuationV2Config
 from trend_scalp import TrendScalpStrategy
 from strategy_router import StrategyRouter
 from risk import RiskManager
@@ -244,7 +244,14 @@ async def main() -> None:
     feature_engine = FeatureEngine()
     signal_engine = SignalEngine(config, has_funding=instrument.has_funding)
     compression_strategy = CompressionBreakoutStrategy(has_funding=instrument.has_funding)
-    trend_strategy       = TrendContinuationStrategy()
+    trend_strategy       = TrendContinuationStrategy(
+        instrument=instrument,
+        v2_config=TrendContinuationV2Config(
+            ofi_persistence_enabled=config.TC_V2_OFI_PERSISTENCE_ENABLED,
+            compression_transition_enabled=config.TC_V2_COMPRESSION_TRANSITION_ENABLED,
+            fee_gate_enabled=config.TC_V2_FEE_GATE_ENABLED,
+        ),
+    )
     trend_scalp_strategy = TrendScalpStrategy()  # noqa: F841 -- paused, see strategy_router line below
     # trend_scalp paused 2026-07-17: its ~1h time-exit + 5-min re-entry cadence was
     # monopolizing the bot's single open-position slot, preventing trend_continuation

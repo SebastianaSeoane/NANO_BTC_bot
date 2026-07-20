@@ -37,6 +37,14 @@ class Config:
     LOG_RETAIN_DAYS: int
     DASHBOARD_HOST: str
     DASHBOARD_PORT: int
+    # TrendContinuation V2 research modules (2026-07-20 approved subset --
+    # HTF filter, pullback+reclaim, market structure confirmation deferred).
+    # All default off; TC_V2_FEE_GATE_ENABLED runs in OBSERVATION MODE ONLY
+    # -- see trend_continuation.py's _fee_gate_diagnostics() docstring. No
+    # flag here can cause a trade rejection on its own for the fee gate.
+    TC_V2_OFI_PERSISTENCE_ENABLED: bool
+    TC_V2_COMPRESSION_TRANSITION_ENABLED: bool
+    TC_V2_FEE_GATE_ENABLED: bool
 
 
 def load_config() -> Config:
@@ -69,4 +77,7 @@ def load_config() -> Config:
         # unauthenticated close-position endpoint). Set "" to bind all interfaces.
         DASHBOARD_HOST=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
         DASHBOARD_PORT=int(os.environ.get("DASHBOARD_PORT", "8080")),
+        TC_V2_OFI_PERSISTENCE_ENABLED=os.environ.get("TC_V2_OFI_PERSISTENCE_ENABLED", "false").lower() == "true",
+        TC_V2_COMPRESSION_TRANSITION_ENABLED=os.environ.get("TC_V2_COMPRESSION_TRANSITION_ENABLED", "false").lower() == "true",
+        TC_V2_FEE_GATE_ENABLED=os.environ.get("TC_V2_FEE_GATE_ENABLED", "false").lower() == "true",
     )
